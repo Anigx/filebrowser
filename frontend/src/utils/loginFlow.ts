@@ -55,5 +55,18 @@ export function createLoginFlow(twoStep: boolean) {
     }
   }
 
-  return { state, reset, begin, selectMethod, failMethod, usePassword };
+  function completeSignup() {
+    state.stage = "password";
+    state.passwordConfirm = "";
+  }
+
+  return {
+    state,
+    reset,
+    begin,
+    selectMethod,
+    failMethod,
+    usePassword,
+    completeSignup,
+  };
 }

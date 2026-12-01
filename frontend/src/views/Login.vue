@@ -201,8 +201,8 @@ function focusStage() {
 
 watch(
   () => [state.stage, state.pending],
-  ([stage], [previous]) => {
-    if (stage !== previous || stage === "key") focusStage();
+  ([stage, pending], [previous, wasPending]) => {
+    if (stage !== previous || (!pending && wasPending)) focusStage();
   },
   { flush: "post" }
 );
@@ -287,6 +287,7 @@ async function submit() {
   try {
     if (state.stage === "signup") {
       await auth.signup(state.username, state.password);
+      flow.completeSignup();
     }
     resetCaptcha();
     await auth.login(state.username, state.password, captcha);

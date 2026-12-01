@@ -22,7 +22,12 @@ export interface KeyRemoval {
   newPassword?: string;
 }
 
-async function request(path: string, payload?: object, token = "") {
+async function request(
+  path: string,
+  payload?: object,
+  token = "",
+  signal?: AbortSignal
+) {
   const res = await fetch(`${baseURL}/api/webauthn${path}`, {
     method: payload === undefined ? "GET" : "POST",
     headers: {
@@ -30,9 +35,38 @@ async function request(path: string, payload?: object, token = "") {
       ...(token ? { "X-Auth": token } : {}),
     },
     body: payload === undefined ? undefined : JSON.stringify(payload),
+    signal,
   });
   if (!res.ok) throw new StatusError(await res.text(), res.status);
   return res;
+}
+
+export const loginRequestTimeout = 8_000;
+
+async function requestLoginOptions<T>(
+  path: string,
+  payload: object
+): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new StatusError("Security-key sign-in request timed out", 0));
+      controller.abort();
+    }, loginRequestTimeout);
+  });
+  try {
+    // Race the entire operation, including the body, so a response that
+    // arrives after the deadline cannot advance the login flow.
+    return await Promise.race([
+      request(path, payload, "", controller.signal).then((response) =>
+        response.json()
+      ),
+      deadline,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function list(
@@ -46,9 +80,10 @@ export async function list(
 export async function method(
   username: string
 ): Promise<"securityKey" | "password"> {
-  const { method: result } = await (
-    await request("/login/method", { username })
-  ).json();
+  const { method: result } = await requestLoginOptions<{ method: unknown }>(
+    "/login/method",
+    { username }
+  );
   if (result !== "securityKey" && result !== "password") {
     throw new Error("Invalid sign-in method");
   }
@@ -59,8 +94,7 @@ export async function startLogin(
   username: string,
   recaptcha: string
 ): Promise<Ceremony<PublicKeyCredentialRequestOptionsJSON>> {
-  const response = await request("/login/start", { username, recaptcha });
-  return response.json();
+  return requestLoginOptions("/login/start", { username, recaptcha });
 }
 
 export async function finishLogin(

@@ -2,6 +2,22 @@ import { describe, expect, it } from "vitest";
 import { createLoginFlow } from "../loginFlow";
 
 describe("sign-in stages", () => {
+  it("keeps the password stage after signup succeeds but login fails", () => {
+    const flow = createLoginFlow(true);
+    flow.reset("signup");
+    flow.state.username = "new-user";
+    flow.state.password = flow.state.passwordConfirm = "a-new-password";
+    flow.begin("password");
+    flow.completeSignup();
+    expect(flow.state).toMatchObject({
+      stage: "password",
+      username: "new-user",
+      password: "a-new-password",
+      passwordConfirm: "",
+      pending: "password",
+    });
+  });
+
   it("uses the username first and reveals the fallback only on request", () => {
     const flow = createLoginFlow(true);
     const { state } = flow;

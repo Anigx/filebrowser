@@ -14,11 +14,29 @@ vi.mock("@/utils/webauthn", () => ({
 }));
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
 
 describe("security-key sign-in API", () => {
+  it.each([
+    ["lookup", () => keys.method("alice")],
+    ["start", () => keys.startLogin("alice", "")],
+  ])("aborts a pending %s and ignores a late result", async (_, start) => {
+    vi.useFakeTimers();
+    const late = Promise.withResolvers<Response>();
+    const fetch = vi.fn().mockReturnValue(late.promise);
+    vi.stubGlobal("fetch", fetch);
+    const result = start();
+    const rejected = expect(result).rejects.toMatchObject({ status: 0 });
+    await vi.advanceTimersByTimeAsync(keys.loginRequestTimeout);
+    await rejected;
+    expect(fetch.mock.calls[0][1].signal.aborted).toBe(true);
+    late.resolve(Response.json({ method: "securityKey" }));
+    await rejected;
+  });
+
   it("looks up the method with only the username and preserves error status", async () => {
     const fetch = vi
       .fn()
