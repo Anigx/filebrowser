@@ -1,6 +1,8 @@
 package share
 
 import (
+	"errors"
+	"sync"
 	"time"
 
 	fberrors "github.com/filebrowser/filebrowser/v2/errors"
@@ -20,7 +22,8 @@ type StorageBackend interface {
 
 // Storage is a storage.
 type Storage struct {
-	back StorageBackend
+	back  StorageBackend
+	paths sync.Mutex
 }
 
 // NewStorage creates a share links storage from a backend.
@@ -122,4 +125,37 @@ func (s *Storage) Delete(hash string) error {
 
 func (s *Storage) DeleteWithPathPrefix(path string, userID uint) error {
 	return s.back.DeleteWithPathPrefix(path, userID)
+}
+
+// WithPathMutation serializes share creation and scope updates with resource
+// mutations that must revoke shares before changing the filesystem.
+func (s *Storage) WithPathMutation(fn func() error) error {
+	s.paths.Lock()
+	defer s.paths.Unlock()
+	return fn()
+}
+
+// RevokeMatching revokes matching links across all owners. Call it inside
+// WithPathMutation when the matching paths must stay stable until a file
+// operation completes.
+func (s *Storage) RevokeMatching(matches func(*Link) (bool, error)) error {
+	links, err := s.back.All()
+	if errors.Is(err, fberrors.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, link := range links {
+		match, err := matches(link)
+		if err != nil {
+			return err
+		}
+		if match {
+			if err := s.back.Delete(link.Hash); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

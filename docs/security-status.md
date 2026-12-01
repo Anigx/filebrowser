@@ -28,8 +28,8 @@ severity and wording are owned by the upstream GitHub advisory records.
 | [GHSA-39cx-23x9-5c8p](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-39cx-23x9-5c8p) | Requires server-side execution to be enabled and the user to have execute permission before WebSocket upgrade; bounds command input. | `TestCommandEndpointRejectsBeforeWebSocketUpgrade` in `http/security_regression_test.go` checks rejection with both execution gates disabled. The input bound is not covered by this test. |
 | [GHSA-448h-jr2h-3vhp](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-448h-jr2h-3vhp) | Limits subtitle/text conversion reads and checks for regular files before and after opening a source. | `TestSubtitleFileHandlerRejectsOversizedSource` and `TestSubtitleFileHandlerRejectsObjectReplacedAfterStat` in `http/security_regression_test.go` check the subtitle size limit and rejection of a source replaced by a directory before the handler opens it. |
 | [GHSA-8q5j-8wcr-8v2v](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-8q5j-8wcr-8v2v) | Skips FIFOs before opening them during archive creation (`http/raw.go`). | `TestRawArchiveSkipsFIFO` in `http/raw_fifo_unix_test.go` |
-| [GHSA-r6pg-pg54-rcr5](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-r6pg-pg54-rcr5) | Attempts to revoke the acting user's public shares at or below the deleted path, including TUS deletion. A share storage error is logged and does not change the successful deletion response. | `TestResourceMutationsRevokeShares/delete` and `TestResourceMutationsRevokeShares/tus-delete` in `http/share_test.go` |
-| [GHSA-m8v4-4w34-rrvf](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-m8v4-4w34-rrvf) | Attempts to revoke the acting user's public shares at or below the original path after renaming. A share storage error is logged and does not change the successful rename response. Files created via TUS use the same resource rename endpoint. | `TestResourceMutationsRevokeShares/rename` and `TestResourceMutationsRevokeShares/rename-tus-upload` in `http/share_test.go` |
+| [GHSA-r6pg-pg54-rcr5](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-r6pg-pg54-rcr5) | Revokes public shares across users at or below the affected path before resource or TUS deletion. If revocation fails, the server logs the error, returns HTTP 500 and skips the filesystem deletion. | `TestResourceMutationsRevokeShares` and `TestResourceMutationsAbortOnShareRevocationError` (`delete`, `tus-delete`); `TestResourceShareRevocationThroughSymlinks`; `TestShareCreationRechecksPathAfterResourceDeletion` in `http/share_test.go` |
+| [GHSA-m8v4-4w34-rrvf](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-m8v4-4w34-rrvf) | Revokes public shares across users at or below the original path before renaming, including files created via TUS. If revocation fails, the server logs the error, returns HTTP 500 and skips the filesystem move. | `TestResourceMutationsRevokeShares` and `TestResourceMutationsAbortOnShareRevocationError` (`rename`, `rename-tus-upload`) in `http/share_test.go` |
 | [GHSA-4r8p-gqj2-mwgm](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-4r8p-gqj2-mwgm) | Serializes upload lifecycle mutations, validates object identity, and caps chunk progression at declared length. | `TestTusPatchEnforcesUploadLength`, `TestTusUnknownLengthChunkRollbackAndBoundary`, and `TestTusLifecycleMutationsCannotRebindReplacement` |
 | [GHSA-v7vv-5wj2-gfcj](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-v7vv-5wj2-gfcj) | Persists per-token JTI sessions, validates them on each request, supports single-token logout, atomic renewal rotation, and user session epochs. | `TestJWTSessionLogoutAndRenewalRotation` and `TestSessionsPersistAndRotateAtomically` |
 | [GHSA-xqp3-jq6g-x3qm](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-xqp3-jq6g-x3qm) | Accepts proxy-auth identity headers only from explicitly configured peer IP/CIDR ranges. | `TestProxySessionExpiryAndReauthentication` in `http/auth_test.go` checks login from trusted and untrusted peers with the identity header. |
@@ -70,6 +70,17 @@ misleading.
 - For non-existent filesystem paths, rule evaluation is lexical by design: no
   target exists to resolve. Creation remains subject to the normal scope,
   permission, and parent-path checks.
+- Share revocation compares each link in its owner's current scope. It includes
+  paths that traverse symlinks to or through the affected entry. Removing a
+  symlink itself leaves direct shares of its still-existing target intact.
+  Directory shares rooted above the affected entry retain their existing
+  behavior. The revocations and the filesystem mutation do not form a single
+  transaction: links already revoked stay revoked if another revocation or the
+  subsequent file operation fails. The application serializes share creation
+  and scope updates made through the users API with revocation and the
+  built-in file mutation. This does not account for out-of-band filesystem or
+  account changes, separate paths to the same inode (for example hard links),
+  or public requests already using a share when it is revoked.
 - `POST /api/webauthn/login/method` discloses whether the supplied username has
   enrolled a key. Unknown names and accounts without keys return the same
   response; no credential metadata is returned. The endpoint does not consume
