@@ -23,7 +23,7 @@ func (s settingsBackend) Save(set *settings.Settings) error {
 
 func (s settingsBackend) SaveApproved(set *settings.Settings, approval users.WriteApproval) error {
 	return s.db.Bolt.Update(func(tx *bolt.Tx) error {
-		if err := (usersBackend{db: s.db}).checkApproval(tx, &approval, 0); err != nil {
+		if err := (usersBackend(s)).checkApproval(tx, &approval, 0); err != nil {
 			return err
 		}
 		return s.db.WithTransaction(tx).Set("config", "settings", set)
