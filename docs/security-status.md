@@ -81,8 +81,10 @@ misleading.
   in fixed buckets; a shared bucket can still be exhausted. Monitor 429 rates.
   Login ceremonies retain their separate IP budget and allow at most
   8 outstanding challenges per account, 2 from the same peer. A retry from
-  that peer replaces its oldest challenge. Multiple peers can still saturate
-  an account's challenge slots.
+  that peer replaces its oldest challenge. The server sees the direct peer
+  IP, so browsers sharing a NAT or reverse proxy can evict each other's
+  in-progress ceremonies. Multiple peers, including one client using
+  multiple IPv6 addresses, can still saturate an account's challenge slots.
 - A leaked fallback password can sign in to a key-enrolled account. Bcrypt,
   rate limits and optional CAPTCHA protect password sign-in; mutations by an
   enrolled actor still require key confirmation for account management and

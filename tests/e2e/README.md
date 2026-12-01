@@ -13,7 +13,9 @@ The browser scripts obtain the random bootstrap admin password from test-contain
 logs, without printing it. If the container has been recreated, supply a private
 `QA_PASSWORD_FILE` (mode 0600) containing the test password. Never commit that file.
 Defaults: `QA_CONTAINER=filebrowser-filebrowser-1`,
-`QA_BASE_URL=http://127.0.0.1:8000`.
+`QA_BASE_URL=http://localhost:8000`. The browser smoke and tab checks expect
+the two-stage login. Start the disposable Compose instance with
+`FB_WEBAUTHN_ORIGIN` set to the same origin as `QA_BASE_URL`.
 
 ```sh
 # 110 MiB real browser upload, optional cross-tab rotation during upload,

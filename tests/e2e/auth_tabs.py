@@ -4,14 +4,15 @@ import os
 import re
 import subprocess
 
-from playwright.async_api import async_playwright
+from playwright.async_api import async_playwright, expect
 
-BASE = os.environ.get("QA_BASE_URL", "http://127.0.0.1:8000")
+from qa_url import loopback_base_url
+
+BASE = loopback_base_url()
 CONTAINER = os.environ.get("QA_CONTAINER", "filebrowser-filebrowser-1")
 
 
 async def main():
-    assert BASE.startswith("http://127.0.0.1:")
     logs = subprocess.check_output(["docker", "logs", CONTAINER], stderr=subprocess.STDOUT).decode()
     password = (open(os.environ["QA_PASSWORD_FILE"]).read().strip()
                 if os.environ.get("QA_PASSWORD_FILE") else
@@ -21,10 +22,15 @@ async def main():
             executable_path=os.environ.get("QA_CHROMIUM", "/usr/bin/chromium") or None,
             args=["--no-sandbox"],
         )
-        context = await browser.new_context()
+        context = await browser.new_context(locale="en-US")
         first = await context.new_page()
         await first.goto(BASE)
         await first.get_by_role("textbox", name="Username").fill("admin")
+        await expect(first.get_by_label("Password", exact=True)).to_have_count(0)
+        async with first.expect_response(BASE + "/api/webauthn/login/method") as lookup:
+            await first.get_by_role("button", name="Continue", exact=True).click()
+        method = await lookup.value
+        assert method.ok and await method.json() == {"method": "password"}
         await first.get_by_label("Password", exact=True).fill(password)
         await first.get_by_role("button", name="Login", exact=True).click()
         await first.wait_for_url("**/files/**")

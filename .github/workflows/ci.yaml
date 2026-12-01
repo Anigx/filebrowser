@@ -144,12 +144,13 @@ jobs:
       - name: Verify disposable deployment and restore
         env:
           FILEBROWSER_IMAGE: filebrowser-acceptance:${{ github.sha }}
-          FB_WEBAUTHN_ORIGIN: "http://localhost:8000"
+          QA_BASE_URL: "http://localhost:8000"
           QA_CONTAINER: filebrowser-ci-filebrowser-1
           QA_CHROMIUM: ""
           QA_ROTATE_DURING_UPLOAD: "1"
         run: |
           set -ex
+          export FB_WEBAUTHN_ORIGIN="$QA_BASE_URL"
           docker compose --env-file .env.example config --quiet
           docker build --build-arg COMMIT_SHA="$(git rev-parse --short HEAD)" \
             --build-arg VERSION=ci -t "$FILEBROWSER_IMAGE" .
@@ -163,7 +164,7 @@ jobs:
           sudo install -d -o 1000 -g 1000 -m 0750 srv
           trap 'docker compose -p filebrowser-ci down --volumes' EXIT
           docker compose -p filebrowser-ci up -d --wait
-          curl --fail --silent --show-error http://localhost:8000/ | grep -Fq '"WebAuthn":true'
+          curl --fail --silent --show-error "$QA_BASE_URL/" | grep -Fq '"WebAuthn":true'
           python tests/e2e/browser_smoke.py
           python tests/e2e/auth_tabs.py
 
@@ -188,5 +189,4 @@ jobs:
           version=$(sh docker/package-release.sh validate-tag "$RELEASE_TAG")
           gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" \
             --notes "Container package: \`ghcr.io/anigx/filebrowser:$version\`. Published separately after both platform images pass package acceptance."
-
 
