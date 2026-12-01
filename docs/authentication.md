@@ -66,7 +66,8 @@ An enrolled account accepts either credential for sign-in. Use a strong,
 unique fallback password; choose a long random one if you do not plan to
 use it. A fallback login does not authorize sensitive operations on your
 account. Adding/removing keys, changing the fallback and deleting the account
-still require a fresh key confirmation.
+still require a fresh key confirmation. Enrolled administrators also confirm
+their key when saving global settings, including signup and provisioning defaults.
 
 Accounts enrolled before password fallback was introduced remain key-only.
 Their old passwords are not restored. Sign in with a key and use

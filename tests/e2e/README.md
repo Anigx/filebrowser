@@ -47,10 +47,12 @@ QA_BASE_PATH='' QA_FILEBROWSER_BIN=./filebrowser python tests/e2e/security_key.p
 Set `QA_CHROMIUM` to use an existing Chromium-based executable. These tests
 use a virtual authenticator, not a physical YubiKey. They cover automatic key
 sign-in, canceled assertions and retry, password fallback, unsupported
-browsers, redirects, backup keys and reset, and signup with a local
-single-use CAPTCHA fixture. To additionally exercise an actual key-only
-database created before the fallback feature, supply a pre-change binary
-with its matching embedded frontend:
+browsers, hanging lookup/start requests, redirects, backup keys and reset,
+session/target/role checks for real key proofs, global settings step-up, and
+signup retry with a local single-use CAPTCHA fixture. The release gate also
+requires an upgrade from a real key-only database created by the pinned
+pre-fallback version. To include that check locally, supply the pre-change
+binary with its matching embedded frontend:
 
 ```sh
 QA_FILEBROWSER_BIN=./filebrowser QA_LEGACY_FILEBROWSER_BIN=/path/to/old/filebrowser \

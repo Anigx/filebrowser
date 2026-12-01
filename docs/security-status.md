@@ -77,12 +77,18 @@ misleading.
 - Method lookup and password login each allow 10 requests/minute per peer IP
   and 20/minute per normalized username on WebAuthn instances. The IP is the
   direct peer, so clients behind a shared reverse proxy share its budget.
-  Monitor 429 rates. Login ceremonies retain their separate IP budget and
-  permit at most 8 outstanding challenges per account.
+  When the peer table is full, untracked peers receive smaller shared budgets
+  in fixed buckets; a shared bucket can still be exhausted. Monitor 429 rates.
+  Login ceremonies retain their separate IP budget and allow at most
+  8 outstanding challenges per account, 2 from the same peer. A retry from
+  that peer replaces its oldest challenge. Multiple peers can still saturate
+  an account's challenge slots.
 - A leaked fallback password can sign in to a key-enrolled account. Bcrypt,
   rate limits and optional CAPTCHA protect password sign-in; mutations by an
-  enrolled actor still require key confirmation. Legacy passwords are never
-  restored from retired hashes.
+  enrolled actor still require key confirmation for account management and
+  global settings writes, including enabling signup or changing provisioning
+  defaults. A fallback session still has the account's existing file permissions.
+  Legacy passwords are never restored from retired hashes.
 - Every release must record source commit, immutable image ID, architecture, and
   the exact unit/browser/restore tests executed. A local image tag alone is not
   provenance.
@@ -101,7 +107,8 @@ For a deployable image, also run the browser and restore acceptance tests in
 instance. Do not treat a green unit suite as a production deployment approval.
 
 The fork's tag workflow requires frontend and Go checks, virtual FIDO2 browser
-acceptance, and a disposable Compose/restore run for the same commit. It
+acceptance including an upgrade from a pinned pre-fallback binary, and a
+disposable Compose/restore run for the same commit. It
 records the tested image ID in the CI summary and creates the GitHub release
 record. The Docker package workflow separately verifies tag acceptance and
 publishes the tested Linux images to `ghcr.io/anigx/filebrowser`.

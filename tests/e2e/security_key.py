@@ -1,6 +1,7 @@
 """Exercise a disposable File Browser with Chromium's virtual FIDO2 authenticator."""
 
 import json
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
@@ -100,6 +101,137 @@ def add_key(page, base, name, password=None):
     expect(page.get_by_placeholder("Username", exact=True)).to_be_visible(timeout=15000)
 
 
+def password_token(page, base, username, password):
+    response = page.request.post(base + "/api/login", data={"username": username, "password": password})
+    assert response.ok, f"Password login returned {response.status}"
+    return response.text()
+
+
+def key_proof(page, token, action, target):
+    return page.evaluate("""
+        async ({ token, action, targetID }) => {
+            const post = async (path, body) => {
+                const res = await fetch(window.FileBrowser.BaseURL + "/api/webauthn/" + path, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json", "X-Auth": token },
+                    body: JSON.stringify(body),
+                });
+                if (!res.ok) throw new Error(`${path}: ${res.status}`);
+                return res.json();
+            };
+            const { id, publicKey } = await post("verify/start", { action, targetID });
+            const options = PublicKeyCredential.parseRequestOptionsFromJSON(publicKey);
+            const credential = await navigator.credentials.get({ publicKey: options });
+            return (await post("verify/finish", { id, credential: credential.toJSON() })).proof;
+        }
+    """, {"token": token, "action": action, "targetID": target})
+
+
+def check_admin_proofs(admin, base, admin_password, operator_password, new_password):
+    """Issue real assertions, then test each protection through the public router."""
+    token = password_token(admin, base, "fixture-admin", admin_password)
+    admin.evaluate("(token) => localStorage.setItem('jwt', token)", token)
+    admin.goto(base + "/settings/global")
+    form = admin.locator("form").filter(has=admin.get_by_role("heading", name="Global Settings"))
+    signup = form.get_by_role("checkbox").first
+    expect(signup).not_to_be_checked()
+    token = admin.evaluate("localStorage.getItem('jwt')")
+
+    def update_settings(payload, auth_token=token):
+        return admin.request.put(base + "/api/settings", headers={"X-Auth": auth_token}, data=payload)
+
+    def fallback(target, proof, auth_token):
+        response = admin.request.post(base + f"/api/webauthn/users/{target}/fallback-password",
+                                      headers={"X-Auth": auth_token},
+                                      data={"newPassword": new_password, "proof": proof})
+        return response.status
+
+    current = admin.request.get(base + "/api/settings", headers={"X-Auth": token}).json()
+    changed = {**current, "signup": True}
+    assert update_settings(changed).status == 403
+    proof = key_proof(admin, token, "set-fallback-password", 2)
+    assert update_settings({**changed, "proof": proof}).status == 403
+
+    # The fallback JWT can read settings, but only the UI's real key ceremony
+    # authorizes saving even a whole-object settings form.
+    signup.check()
+    with admin.expect_response(lambda res: res.url == base + "/api/settings" and res.request.method == "PUT") as saved:
+        form.get_by_role("button", name="Update", exact=True).click()
+    assert saved.value.status == 200
+    assert admin.request.get(base + "/api/settings", headers={"X-Auth": token}).json()["signup"]
+    assert update_settings({**current, "proof": saved.value.request.post_data_json["proof"]}).status == 403
+
+    other_session = password_token(admin, base, "fixture-admin", admin_password)
+    assert fallback(2, proof, other_session) == 403
+    assert fallback(1, proof, token) == 403
+    operator = password_token(admin, base, "fixture-operator", operator_password)
+
+    def edit_admin(fields, data):
+        return admin.request.put(base + "/api/users/1", headers={"X-Auth": operator}, data={
+            "what": "user", "which": fields, "current_password": operator_password,
+            "data": {"id": 1, **data},
+        })
+
+    assert edit_admin(["lockPassword"], {"lockPassword": True}).ok
+    locked_session = password_token(admin, base, "fixture-admin", admin_password)
+    locked_proof = key_proof(admin, locked_session, "set-fallback-password", 1)
+    assert fallback(1, locked_proof, locked_session) == 403
+
+    proof = key_proof(admin, locked_session, "set-fallback-password", 2)
+    permissions = admin.request.get(base + "/api/users/1", headers={"X-Auth": operator}).json()["perm"]
+    assert edit_admin(["perm"], {"perm": {**permissions, "admin": False}}).ok
+    assert fallback(2, proof, locked_session) == 401
+    demoted_session = password_token(admin, base, "fixture-admin", admin_password)
+    assert fallback(2, proof, demoted_session) == 403
+    assert edit_admin(["perm", "lockPassword"], {"perm": permissions, "lockPassword": False}).ok
+    admin.evaluate("localStorage.removeItem('jwt')")
+
+
+def check_hanging_requests(browser, base, password):
+    for path, error in [
+        ("method", "Could not check the sign-in method"),
+        ("start", "Could not start security-key sign-in"),
+    ]:
+        page = browser.new_page(locale="en-US")
+        try:
+            page.clock.install()
+            intercepted = []
+            page.route(f"**/api/webauthn/login/{path}", lambda route: intercepted.append(route))
+            begin_login(page, base, "fixture-user")
+            with page.expect_request(f"**/api/webauthn/login/{path}"):
+                continue_login(page)
+            expect(page.locator("input[type=password]")).to_have_count(0)
+            page.clock.fast_forward(8_500)
+            expect(page.get_by_role("alert")).to_contain_text(error)
+            assert len(intercepted) == 1
+            intercepted.pop().fulfill(json={"method": "securityKey"} if path == "method" else {
+                "id": "late", "publicKey": {"challenge": "AQ"}
+            })
+            expect(page.get_by_role("alert")).to_contain_text(error)
+            expect(page.get_by_role("button", name="Try again")).to_be_enabled()
+            page.get_by_role("button", name="Use password").click()
+            submit_password(page, password)
+            page.wait_for_url("**/files/**")
+        finally:
+            page.close()
+
+
+def occupy_login_slots(port, prefix, username):
+    # Different loopback source from the browser, even though both connect
+    # to the same disposable local server.
+    other_peer = HTTPConnection("127.0.0.1", port, source_address=("127.0.0.2", 0), timeout=5)
+    try:
+        for _ in range(8):
+            other_peer.request("POST", prefix + "/api/webauthn/login/start",
+                               body=json.dumps({"username": username}),
+                               headers={"Content-Type": "application/json"})
+            response = other_peer.getresponse()
+            assert response.status == 200, f"Ceremony start returned {response.status}"
+            response.read()
+    finally:
+        other_peer.close()
+
+
 def wait_for_health(url, process):
     for _ in range(100):
         if process.poll() is not None:
@@ -118,7 +250,7 @@ def run():
     old_binary = os.environ.get("QA_LEGACY_FILEBROWSER_BIN")
     if old_binary:
         old_binary = str(Path(old_binary).resolve(strict=True))
-    admin_password, user_password, new_password = (secrets.token_urlsafe(24) for _ in range(3))
+    admin_password, user_password, new_password, operator_password = (secrets.token_urlsafe(24) for _ in range(4))
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory)
         root = tmp / "files"
@@ -145,6 +277,7 @@ def run():
         cli("users", "add", "--", "fixture-user", user_password)
         if old_binary:
             cli("users", "add", "--", "fixture-legacy", user_password)
+        cli("users", "add", "--perm.admin", "--", "fixture-operator", operator_password)
 
         def start(*, configure_origin=False, executable=binary):
             env = os.environ.copy()
@@ -200,6 +333,7 @@ def run():
                         submit_password(legacy, user_password)
                         expect(legacy.get_by_role("alert")).to_contain_text("no fallback password is set")
                         legacy.unroute("**/api/webauthn/login/start")
+                        occupy_login_slots(port, prefix, "fixture-legacy")
                         login(legacy, "fixture-legacy")
                         legacy.goto(base + "/settings/profile")
                         expect(legacy.get_by_text("No fallback password is set for this account.")).to_be_visible()
@@ -261,6 +395,7 @@ def run():
                     expect(lookup_failed.get_by_role("button", name="Try again")).to_be_enabled()
                     expect(lookup_failed.get_by_role("button", name="Use password")).to_be_enabled()
                     lookup_failed.close()
+                    check_hanging_requests(browser, base, user_password)
 
                     begin_login(user, base, "fixture-user", "?redirect=/files/redirect/&logout-reason=inactivity")
                     expect(user.get_by_text("You have been logged out due to inactivity.")).to_be_visible()
@@ -306,6 +441,7 @@ def run():
 
                     install_key(admin)
                     add_key(admin, base, "Admin key", admin_password)
+                    check_admin_proofs(admin, base, admin_password, operator_password, new_password)
                     login(admin, "fixture-admin")
                     user.evaluate("localStorage.removeItem('jwt')")
                     login(user, "fixture-user")
@@ -342,13 +478,20 @@ def run():
 
                             signup = browser.new_page(locale="en-US")
                             signup.route("**/api/webauthn/login/method", lambda route: route.abort())
+                            signup.route("**/api/login", lambda route: route.fulfill(status=403), times=1)
                             signup.goto(base + "/login")
                             signup.get_by_role("button", name="Create an account").click()
                             signup.get_by_placeholder("Username", exact=True).fill("fixture-signup")
                             signup.get_by_placeholder("Password", exact=True).fill(new_password)
                             signup.get_by_placeholder("Password Confirmation", exact=True).fill(new_password)
                             signup.get_by_role("button", name="Solve fixture CAPTCHA").click()
-                            signup.get_by_role("button", name="Signup", exact=True).click()
+                            with signup.expect_response("**/api/signup") as created:
+                                signup.get_by_role("button", name="Signup", exact=True).click()
+                            assert created.value.ok
+                            expect(signup.get_by_role("alert")).to_contain_text("Wrong credentials")
+                            expect(signup.get_by_placeholder("Password Confirmation", exact=True)).to_have_count(0)
+                            signup.get_by_role("button", name="Solve fixture CAPTCHA").click()
+                            submit_password(signup, new_password)
                             signup.wait_for_url("**/files/**")
 
                             # The admin still has a registered key and its virtual device.
@@ -362,8 +505,9 @@ def run():
                             captcha.shutdown()
                             thread.join()
                     print(json.dumps({
-                        "verified": "WebAuthn, fallback, cancellation/retry, unsupported browser, redirect, "
-                                    "backup/restart, admin reset, signup, single-use CAPTCHA",
+                        "verified": "WebAuthn, fallback and proof scope, settings step-up, request timeouts, "
+                                    "cancellation/retry, unsupported browser, redirect, backup/restart, admin reset, "
+                                    "signup retry, single-use CAPTCHA",
                         "legacyUpgrade": bool(old_binary),
                         "basePath": prefix or "/",
                     }))

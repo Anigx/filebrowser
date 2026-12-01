@@ -101,6 +101,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
       - uses: actions/setup-go@v6
         with:
           go-version: '1.26'
@@ -122,10 +124,23 @@ jobs:
           pnpm --dir frontend install --frozen-lockfile
           pnpm --dir frontend run build
           go build -o "$RUNNER_TEMP/filebrowser" .
-      - name: Verify security-key login
+      - name: Build pre-fallback version for database upgrade test
         run: |
-          QA_FILEBROWSER_BIN="$RUNNER_TEMP/filebrowser" python tests/e2e/security_key.py
-          QA_BASE_PATH='' QA_FILEBROWSER_BIN="$RUNNER_TEMP/filebrowser" python tests/e2e/security_key.py
+          mkdir "$RUNNER_TEMP/filebrowser-legacy-source"
+          # Last commit before the account model changed; include its own UI.
+          git archive f1855913f7842e4b3d7b5186a81a8c321bce64e1 | tar -x -C "$RUNNER_TEMP/filebrowser-legacy-source"
+          cd "$RUNNER_TEMP/filebrowser-legacy-source/frontend"
+          pnpm install --frozen-lockfile
+          pnpm run build
+          cd ..
+          go build -o "$RUNNER_TEMP/filebrowser-legacy" .
+      - name: Verify security-key login
+        env:
+          QA_FILEBROWSER_BIN: ${{ runner.temp }}/filebrowser
+          QA_LEGACY_FILEBROWSER_BIN: ${{ runner.temp }}/filebrowser-legacy
+        run: |
+          python tests/e2e/security_key.py
+          QA_BASE_PATH='' python tests/e2e/security_key.py
       - name: Verify disposable deployment and restore
         env:
           FILEBROWSER_IMAGE: filebrowser-acceptance:${{ github.sha }}
@@ -173,6 +188,5 @@ jobs:
           version=$(sh docker/package-release.sh validate-tag "$RELEASE_TAG")
           gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" \
             --notes "Container package: \`ghcr.io/anigx/filebrowser:$version\`. Published separately after both platform images pass package acceptance."
-
 
 

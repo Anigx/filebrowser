@@ -43,6 +43,10 @@ The existing assertion start/finish endpoints bind the challenge to the
 account and epoch, verify the signature, origin and user verification, and
 update the credential counter before issuing a session. An enrolled actor
 needs a fresh key proof for sensitive mutations even after a password login.
+Enrolled administrators must prove the `update-settings` action to write
+global settings. The API replaces the settings as a whole, including signup,
+provisioning defaults, rules and commands; the write rechecks the live session,
+actor epoch and admin permission in the same transaction.
 
 ## Threat model
 
@@ -52,7 +56,9 @@ credential IDs, counts or labels. Method lookup and password sign-in have
 independent limits of 10/minute per IP and 20/minute per normalized username.
 When the bounded username map is full, the per-IP limit remains in effect.
 The existing ceremony limit remains 60/minute per peer IP, with at most eight
-open login challenges per account and a two-minute expiration.
+open login challenges per account, at most two of those from one peer, and a
+two-minute expiration. Retries replace only that peer's oldest challenge.
+At peer-table capacity, fixed overflow buckets throttle untracked peers.
 
 A stolen fallback password can sign in, so enrolled users should choose a
 strong unique password. Password checks remain protected by bcrypt and by
