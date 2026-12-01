@@ -2,15 +2,19 @@ package fbhttp
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/asdine/storm/v3"
 
+	"github.com/filebrowser/filebrowser/v2/diskcache"
+	fberrors "github.com/filebrowser/filebrowser/v2/errors"
 	"github.com/filebrowser/filebrowser/v2/settings"
 	"github.com/filebrowser/filebrowser/v2/share"
 	"github.com/filebrowser/filebrowser/v2/storage/bolt"
@@ -141,5 +145,123 @@ func TestSharePostHandlerDoesNotLeakSecrets(t *testing.T) {
 	}
 	if stored.PasswordHash == "" || stored.Token == "" {
 		t.Fatalf("server-side secrets not persisted: hash=%q token=%q", stored.PasswordHash, stored.Token)
+	}
+}
+
+func TestResourceMutationsRevokeShares(t *testing.T) {
+	tests := []struct {
+		name        string
+		tusUpload   bool
+		method      string
+		target      string
+		wantStatus  int
+		destination string
+	}{
+		{
+			name:       "delete",
+			method:     http.MethodDelete,
+			target:     "/api/resources/source",
+			wantStatus: http.StatusNoContent,
+		},
+		{
+			name:       "tus-delete",
+			tusUpload:  true,
+			method:     http.MethodDelete,
+			target:     "/api/tus/source",
+			wantStatus: http.StatusNoContent,
+		},
+		{
+			name:        "rename",
+			method:      http.MethodPatch,
+			target:      "/api/resources/source?action=rename&destination=/moved",
+			wantStatus:  http.StatusOK,
+			destination: "moved/child.txt",
+		},
+		{
+			name:        "rename-tus-upload",
+			tusUpload:   true,
+			method:      http.MethodPatch,
+			target:      "/api/resources/source?action=rename&destination=/moved",
+			wantStatus:  http.StatusOK,
+			destination: "moved",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			scope := t.TempDir()
+			key := []byte("test-signing-key")
+			perm := users.Permissions{Create: true, Modify: true, Delete: true, Rename: true, Share: true, Download: true}
+			st := scopedUserStorage(t, scope, perm, key)
+			st.Audit = nil
+			token := signToken(t, st, perm, key)
+			cache := newMemoryUploadCache()
+			t.Cleanup(cache.Close)
+			handler, err := NewHandler(nil, diskcache.NewNoOp(), cache, st, &settings.Server{Root: scope}, fstest.MapFS{})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			paths := []string{"/source"}
+			if tt.tusUpload {
+				// Leave the upload incomplete so it still has a TUS cache entry.
+				req := httptest.NewRequest(http.MethodPost, "/api/tus/source", nil)
+				req.Header.Set("X-Auth", token)
+				req.Header.Set("Upload-Length", "16")
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, req)
+				if rec.Code != http.StatusCreated {
+					t.Fatalf("create TUS upload: status=%d, body=%q", rec.Code, rec.Body.String())
+				}
+			} else {
+				if err := os.Mkdir(filepath.Join(scope, "source"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(scope, "source", "child.txt"), []byte("shared"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				paths = append(paths, "/source/child.txt")
+			}
+
+			links := make([]shareResponse, 0, len(paths))
+			for _, name := range paths {
+				req := httptest.NewRequest(http.MethodPost, "/api/share"+name, strings.NewReader("{}"))
+				req.Header.Set("X-Auth", token)
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, req)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("create share for %q: status=%d, body=%q", name, rec.Code, rec.Body.String())
+				}
+				var link shareResponse
+				if err := json.Unmarshal(rec.Body.Bytes(), &link); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := st.Share.GetByHash(link.Hash); err != nil {
+					t.Fatalf("share for %q must exist before mutation: %v", name, err)
+				}
+				links = append(links, link)
+			}
+
+			req := httptest.NewRequest(tt.method, tt.target, nil)
+			req.Header.Set("X-Auth", token)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != tt.wantStatus {
+				t.Fatalf("%s %s: status=%d, want %d, body=%q", tt.method, tt.target, rec.Code, tt.wantStatus, rec.Body.String())
+			}
+			if _, err := os.Stat(filepath.Join(scope, "source")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("original path must be gone: stat err=%v", err)
+			}
+			if tt.destination != "" {
+				if _, err := os.Stat(filepath.Join(scope, tt.destination)); err != nil {
+					t.Errorf("renamed file must exist at %q: %v", tt.destination, err)
+				}
+			}
+			for _, link := range links {
+				if _, err := st.Share.GetByHash(link.Hash); !errors.Is(err, fberrors.ErrNotExist) {
+					t.Errorf("share for %q must be gone after %s: GetByHash err=%v", link.Path, tt.method, err)
+				}
+			}
+		})
 	}
 }
