@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/filebrowser/filebrowser/v2/audit"
 	fberrors "github.com/filebrowser/filebrowser/v2/errors"
 	"github.com/filebrowser/filebrowser/v2/files"
 	"github.com/filebrowser/filebrowser/v2/fileutils"
@@ -144,7 +145,7 @@ func resourceDeleteHandler(fileCache FileCache, uploadCaches ...UploadCache) han
 	if len(uploadCaches) != 0 {
 		uploadCache = uploadCaches[0]
 	}
-	return withUser(func(_ http.ResponseWriter, r *http.Request, d *data) (int, error) {
+	return withAudit(describePathAudit(audit.ActionDelete, ""), withUser(func(_ http.ResponseWriter, r *http.Request, d *data) (int, error) {
 		if r.URL.Path == "/" || !d.user.Perm.Delete {
 			return http.StatusForbidden, nil
 		}
@@ -187,7 +188,7 @@ func resourceDeleteHandler(fileCache FileCache, uploadCaches ...UploadCache) han
 		}
 
 		return http.StatusNoContent, nil
-	})
+	}))
 }
 
 func resourcePostHandler(fileCache FileCache, uploadCaches ...UploadCache) handleFunc {
@@ -195,7 +196,19 @@ func resourcePostHandler(fileCache FileCache, uploadCaches ...UploadCache) handl
 	if len(uploadCaches) != 0 {
 		uploadCache = uploadCaches[0]
 	}
-	return withUser(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
+	describe := func(d *data, r *http.Request) audit.Entry {
+		entry := audit.Entry{Path: slashClean(r.URL.Path)}
+		if strings.HasSuffix(r.URL.Path, "/") {
+			entry.Action = audit.ActionMkdir
+			return entry
+		}
+		entry.Action = audit.ActionUpload
+		if info, err := d.user.Fs.Stat(slashClean(r.URL.Path)); err == nil && info.Mode().IsRegular() {
+			entry.Size = int64Ptr(info.Size())
+		}
+		return entry
+	}
+	return withAudit(describe, withUser(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
 		if !d.user.Perm.Create || !d.Check(r.URL.Path) {
 			return http.StatusForbidden, nil
 		}
@@ -258,7 +271,7 @@ func resourcePostHandler(fileCache FileCache, uploadCaches ...UploadCache) handl
 		}
 
 		return errToStatus(err), err
-	})
+	}))
 }
 
 var resourcePutHandler = withUser(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
@@ -294,7 +307,18 @@ var resourcePutHandler = withUser(func(w http.ResponseWriter, r *http.Request, d
 })
 
 func resourcePatchHandler(fileCache FileCache) handleFunc {
-	return withUser(func(_ http.ResponseWriter, r *http.Request, d *data) (int, error) {
+	describe := func(_ *data, r *http.Request) audit.Entry {
+		action := r.URL.Query().Get("action")
+		if action != audit.ActionRename && action != audit.ActionCopy {
+			action = audit.ActionRename
+		}
+		return audit.Entry{
+			Action:      action,
+			Path:        slashClean(r.URL.Path),
+			Destination: slashClean(r.URL.Query().Get("destination")),
+		}
+	}
+	return withAudit(describe, withUser(func(_ http.ResponseWriter, r *http.Request, d *data) (int, error) {
 		src := slashClean(r.URL.Path)
 		rawDestination, err := url.QueryUnescape(r.URL.Query().Get("destination"))
 		if err != nil {
@@ -344,7 +368,7 @@ func resourcePatchHandler(fileCache FileCache) handleFunc {
 		}, action, src, dst, d.user)
 
 		return errToStatus(err), err
-	})
+	}))
 }
 
 // checkDescendants reports an error if the rules deny any path inside the src

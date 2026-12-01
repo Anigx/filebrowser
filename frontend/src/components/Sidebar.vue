@@ -48,6 +48,16 @@
           <i class="material-icons">settings_applications</i>
           <span>{{ $t("sidebar.settings") }}</span>
         </button>
+
+        <button
+          class="action"
+          @click="toAudit"
+          :aria-label="$t('sidebar.auditLog')"
+          :title="$t('sidebar.auditLog')"
+        >
+          <i class="material-icons">history</i>
+          <span>{{ $t("sidebar.auditLog") }}</span>
+        </button>
       </div>
       <button
         v-if="canLogout"
@@ -198,6 +208,10 @@ export default {
     },
     toGlobalSettings() {
       this.$router.push({ path: "/settings/global" });
+      this.closeHovers();
+    },
+    toAudit() {
+      this.$router.push({ path: "/audit" });
       this.closeHovers();
     },
     help() {

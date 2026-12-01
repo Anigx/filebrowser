@@ -35,6 +35,19 @@ output defaults to `/tmp/filebrowser-qa`, overridable via `QA_OUTPUT_DIR`. The r
 test tears down its own container and temporary backup. It does not touch the running
 Compose deployment. No real Cloudflare proxy or production server is contacted.
 
+### Admin activity log
+
+Build the frontend and binary first, then run the isolated audit-log check:
+
+```sh
+AUDIT_FILEBROWSER_BIN=./filebrowser python tests/e2e/audit_log.py
+```
+
+The script starts its own instance with a temporary database and root, uploads,
+creates a folder, downloads, renames, downloads through a public share, then
+checks the Activity log as an admin and confirms a non-admin has neither the
+sidebar tab nor API access. Screenshots are written to `/tmp/opencode/audit-*.png`.
+
 ### Virtual FIDO2 security key
 
 Build the frontend and binary first. The test starts a disposable local

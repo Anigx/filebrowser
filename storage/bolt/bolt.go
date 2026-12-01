@@ -3,6 +3,7 @@ package bolt
 import (
 	"github.com/asdine/storm/v3"
 
+	"github.com/filebrowser/filebrowser/v2/audit"
 	"github.com/filebrowser/filebrowser/v2/auth"
 	"github.com/filebrowser/filebrowser/v2/sessions"
 	"github.com/filebrowser/filebrowser/v2/settings"
@@ -18,6 +19,7 @@ func NewStorage(db *storm.DB) (*storage.Storage, error) {
 	settingsStore := settings.NewStorage(settingsBackend{db: db})
 	authStore := auth.NewStorage(authBackend{db: db}, userStore)
 	sessionStore := sessions.NewStorage(sessionBackend{db: db})
+	auditStore := auditBackend{db: db, maxEntries: audit.DefaultMaxEntries}
 
 	err := save(db, "version", 2)
 	if err != nil {
@@ -31,5 +33,6 @@ func NewStorage(db *storm.DB) (*storage.Storage, error) {
 		Settings:     settingsStore,
 		Sessions:     sessionStore,
 		SecurityKeys: userSecurityBackend{usersBackend{db: db}},
+		Audit:        auditStore,
 	}, nil
 }

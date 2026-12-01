@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/filebrowser/filebrowser/v2/audit"
 	"github.com/filebrowser/filebrowser/v2/files"
 	"github.com/spf13/afero"
 )
@@ -324,6 +325,12 @@ func tusPatchUpload(w http.ResponseWriter, r *http.Request, d *data, cache Uploa
 	if newOffset >= uploadLength {
 		cache.Complete(file.RealPath())
 		_ = d.RunHook(func() error { return nil }, "upload", r.URL.Path, "", d.user)
+		d.recordEntry(r, audit.Entry{
+			Action:  audit.ActionUpload,
+			Path:    slashClean(r.URL.Path),
+			Size:    int64Ptr(uploadLength),
+			Success: true,
+		}, d.user)
 	}
 
 	return http.StatusNoContent, nil
@@ -377,6 +384,11 @@ func tusDeleteUpload(r *http.Request, d *data, cache UploadCache) (int, error) {
 	if err = d.store.Share.DeleteWithPathPrefix(file.Path, d.user.ID); err != nil {
 		log.Printf("WARNING: Error(s) occurred while deleting associated shares with file: %s", err)
 	}
+	d.recordEntry(r, audit.Entry{
+		Action:  audit.ActionDelete,
+		Path:    slashClean(r.URL.Path),
+		Success: true,
+	}, d.user)
 
 	return http.StatusNoContent, nil
 }

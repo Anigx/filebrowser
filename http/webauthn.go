@@ -15,6 +15,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 
+	"github.com/filebrowser/filebrowser/v2/audit"
 	"github.com/filebrowser/filebrowser/v2/auth"
 	fberrors "github.com/filebrowser/filebrowser/v2/errors"
 	"github.com/filebrowser/filebrowser/v2/users"
@@ -201,7 +202,9 @@ func (a *securityKeyAuth) loginFinish(tokenExpiry time.Duration) handleFunc {
 		if !ok {
 			return http.StatusForbidden, nil
 		}
-		return printToken(w, d, account, tokenExpiry, "")
+		status, err := printToken(w, d, account, tokenExpiry, "")
+		d.recordEntry(r, audit.Entry{Action: audit.ActionLogin, Success: status == 0 && err == nil}, account)
+		return status, err
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/golang-jwt/jwt/v5/request"
 
+	"github.com/filebrowser/filebrowser/v2/audit"
 	"github.com/filebrowser/filebrowser/v2/auth"
 	fberrors "github.com/filebrowser/filebrowser/v2/errors"
 	"github.com/filebrowser/filebrowser/v2/sessions"
@@ -150,14 +151,19 @@ func loginHandler(tokenExpireTime time.Duration) handleFunc {
 		}
 		switch {
 		case errors.Is(err, auth.ErrLoginRateLimited):
+			d.recordEntry(r, audit.Entry{Action: audit.ActionLogin}, nil)
 			return http.StatusTooManyRequests, nil
 		case errors.Is(err, os.ErrPermission):
+			d.recordEntry(r, audit.Entry{Action: audit.ActionLogin}, nil)
 			return http.StatusForbidden, nil
 		case err != nil:
+			d.recordEntry(r, audit.Entry{Action: audit.ActionLogin}, nil)
 			return http.StatusInternalServerError, err
 		}
 
-		return printToken(w, d, user, tokenExpireTime, "")
+		status, err := printToken(w, d, user, tokenExpireTime, "")
+		d.recordEntry(r, audit.Entry{Action: audit.ActionLogin, Success: status == 0 && err == nil}, user)
+		return status, err
 	}
 }
 
@@ -235,10 +241,12 @@ func renewHandler(tokenExpireTime time.Duration) handleFunc {
 }
 
 // logoutHandler revokes only the JWT presented on this request.
-var logoutHandler = withUser(func(_ http.ResponseWriter, _ *http.Request, d *data) (int, error) {
+var logoutHandler = withUser(func(_ http.ResponseWriter, r *http.Request, d *data) (int, error) {
 	if err := d.store.Sessions.Revoke(d.sessionID); err != nil {
+		d.recordEntry(r, audit.Entry{Action: audit.ActionLogout}, d.user)
 		return http.StatusInternalServerError, err
 	}
+	d.recordEntry(r, audit.Entry{Action: audit.ActionLogout, Success: true}, d.user)
 	return http.StatusNoContent, nil
 })
 

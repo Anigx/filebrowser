@@ -8,6 +8,7 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/spf13/afero"
 
+	"github.com/filebrowser/filebrowser/v2/audit"
 	"github.com/filebrowser/filebrowser/v2/auth"
 	"github.com/filebrowser/filebrowser/v2/files"
 	"github.com/filebrowser/filebrowser/v2/settings"
@@ -80,11 +81,16 @@ func NewHandlerWithSettings(
 	})
 	index, static := getStaticHandlers(store, server, assetsFs)
 
+	var auditRecorder *audit.Recorder
+	if store.Audit != nil {
+		auditRecorder = audit.NewRecorder(store.Audit)
+	}
+
 	monkey := func(fn handleFunc, prefix string) http.Handler {
 		return handle(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
 			d.keyAuth = keyAuth
 			return fn(w, r, d)
-		}, prefix, store, server)
+		}, prefix, store, server, auditRecorder)
 	}
 
 	r.HandleFunc("/health", healthHandler)
@@ -140,6 +146,8 @@ func NewHandlerWithSettings(
 
 	api.Handle("/settings", monkey(settingsGetHandler, "")).Methods("GET")
 	api.Handle("/settings", monkey(settingsPutHandler, "")).Methods("PUT")
+
+	api.Handle("/audit", monkey(auditGetHandler, "")).Methods("GET")
 
 	api.PathPrefix("/raw").Handler(monkey(rawHandler, "/api/raw")).Methods("GET")
 	api.PathPrefix("/preview/{size}/{path:.*}").

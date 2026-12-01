@@ -10,6 +10,7 @@ import (
 
 	"github.com/tomasen/realip"
 
+	"github.com/filebrowser/filebrowser/v2/audit"
 	"github.com/filebrowser/filebrowser/v2/files"
 	"github.com/filebrowser/filebrowser/v2/rules"
 	"github.com/filebrowser/filebrowser/v2/runner"
@@ -31,6 +32,14 @@ type data struct {
 	keyAuth     *securityKeyAuth
 	authNoRenew bool
 	raw         interface{}
+	audit       *audit.Recorder
+	// requestPrefix is the API route prefix stripped before the handler ran.
+	// It is reattached when recording the request path so the audit log shows
+	// the client-visible API path.
+	requestPrefix string
+	// shareHash identifies the public share through which the request was
+	// made. Empty for regular authenticated requests.
+	shareHash string
 
 	// checkerPrefix is prepended to every path before evaluating rules. It is
 	// set when the user's filesystem has been rebased onto a subdirectory (as
@@ -134,7 +143,11 @@ func (d *data) rulePath(path string) string {
 	return path
 }
 
-func handle(fn handleFunc, prefix string, store *storage.Storage, server *settings.Server) http.Handler {
+func handle(fn handleFunc, prefix string, store *storage.Storage, server *settings.Server, recorders ...*audit.Recorder) http.Handler {
+	var auditRecorder *audit.Recorder
+	if len(recorders) != 0 {
+		auditRecorder = recorders[0]
+	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		for k, v := range globalHeaders {
 			w.Header().Set(k, v)
@@ -147,10 +160,12 @@ func handle(fn handleFunc, prefix string, store *storage.Storage, server *settin
 		}
 
 		status, err := fn(w, r, &data{
-			Runner:   &runner.Runner{Enabled: server.EnableExec, Settings: settings},
-			store:    store,
-			settings: settings,
-			server:   server,
+			Runner:        &runner.Runner{Enabled: server.EnableExec, Settings: settings},
+			store:         store,
+			settings:      settings,
+			server:        server,
+			audit:         auditRecorder,
+			requestPrefix: prefix,
 		})
 
 		if status >= 400 || err != nil {
