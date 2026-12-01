@@ -48,6 +48,19 @@ creates a folder, downloads, renames, downloads through a public share, then
 checks the Activity log as an admin and confirms a non-admin has neither the
 sidebar tab nor API access. Screenshots are written to `/tmp/opencode/audit-*.png`.
 
+To check the unread badge and CSV export as well, run the notifications/export
+script the same way:
+
+```sh
+AUDIT_FILEBROWSER_BIN=./filebrowser python tests/e2e/audit_notifications_export.py
+```
+
+It generates events as a second user, waits for the live sidebar badge (including
+the `99+` cap), opens the log to confirm the badge clears and stays clear after
+a reload, downloads a filtered CSV, and checks a non-admin's sidebar and API
+access. Outputs are `/tmp/opencode/audit-badge-*.png`,
+`/tmp/opencode/audit-csv-*.png` and `/tmp/opencode/audit-csv-sample.csv`.
+
 ### Virtual FIDO2 security key
 
 Build the frontend and binary first. The test starts a disposable local

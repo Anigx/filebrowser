@@ -31,3 +31,15 @@ interface IAuditParams {
   from?: string;
   to?: string;
 }
+
+interface IAuditExportParams {
+  q?: string;
+  action?: string;
+  user?: string;
+  from?: string;
+  to?: string;
+}
+
+interface IAuditUnread {
+  unread: number;
+}

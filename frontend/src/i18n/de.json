@@ -31,6 +31,10 @@
     "size": "Größe",
     "destination": "Ziel",
     "shareId": "Freigabe-ID",
+    "exportCsv": "CSV exportieren",
+    "exporting": "Wird exportiert …",
+    "exportError": "Das Aktivitätsprotokoll konnte nicht exportiert werden. Bitte erneut versuchen.",
+    "unreadBadge": "{count} neue Einträge",
     "actions": {
       "upload": "Hochladen",
       "download": "Herunterladen",

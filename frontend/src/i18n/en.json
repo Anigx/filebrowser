@@ -31,6 +31,10 @@
     "size": "Size",
     "destination": "Destination",
     "shareId": "Share ID",
+    "exportCsv": "Export CSV",
+    "exporting": "Exporting…",
+    "exportError": "Could not export the activity log. Please try again.",
+    "unreadBadge": "{count} new entries",
     "actions": {
       "upload": "Upload",
       "download": "Download",

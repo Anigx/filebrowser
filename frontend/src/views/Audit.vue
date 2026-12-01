@@ -5,10 +5,30 @@
     <div class="card">
       <div class="card-title">
         <h2>{{ t("audit.title") }}</h2>
-        <span v-if="!loading && !error" class="audit-total">
-          {{ t("audit.totalEntries", { total }) }}
-        </span>
+        <div class="audit-title-actions">
+          <span v-if="!loading && !error" class="audit-total">
+            {{ t("audit.totalEntries", { total }) }}
+          </span>
+          <button
+            class="button button--flat audit-export"
+            :disabled="exporting"
+            :aria-label="
+              exporting ? t('audit.exporting') : t('audit.exportCsv')
+            "
+            @click="exportCsv"
+          >
+            <i class="material-icons" aria-hidden="true">{{
+              exporting ? "hourglass_top" : "download"
+            }}</i>
+            {{ exporting ? t("audit.exporting") : t("audit.exportCsv") }}
+          </button>
+        </div>
       </div>
+
+      <p v-if="exportError" class="audit-export-error">
+        <i class="material-icons">error_outline</i>
+        {{ t("audit.exportError") }}
+      </p>
 
       <div class="audit-filters">
         <label class="audit-field audit-field--search">
@@ -225,12 +245,14 @@
 import HeaderBar from "@/components/header/HeaderBar.vue";
 import { audit as api, users as usersApi } from "@/api";
 import type { StatusError } from "@/api/utils";
+import { useAuditStore } from "@/stores/audit";
 import dayjs from "dayjs";
 import prettyBytes from "pretty-bytes";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 const { t } = useI18n();
+const auditStore = useAuditStore();
 
 const actions = [
   "upload",
@@ -255,6 +277,8 @@ const from = ref("");
 const to = ref("");
 const loading = ref(false);
 const error = ref<StatusError | null>(null);
+const exporting = ref(false);
+const exportError = ref(false);
 const expanded = ref(new Set<number>());
 
 let searchTimer: number | undefined;
@@ -314,6 +338,38 @@ function reset() {
   load();
 }
 
+async function exportCsv() {
+  if (exporting.value) {
+    return;
+  }
+
+  exporting.value = true;
+  exportError.value = false;
+
+  try {
+    const { blob, filename } = await api.exportCSV({
+      q: q.value.trim() || undefined,
+      action: action.value || undefined,
+      user: userFilter.value || undefined,
+      from: from.value || undefined,
+      to: to.value || undefined,
+    });
+
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 0);
+  } catch {
+    exportError.value = true;
+  } finally {
+    exporting.value = false;
+  }
+}
+
 function toggle(id: number) {
   const next = new Set(expanded.value);
   if (next.has(id)) {
@@ -362,7 +418,10 @@ onMounted(async () => {
   } catch {
     // The user filter is optional; leave it empty if the list is unavailable.
   }
-  load();
+  await load();
+  // Opening the view marks everything currently stored as seen, clearing the
+  // sidebar badge.
+  void auditStore.markSeen();
 });
 
 onBeforeUnmount(() => {
@@ -375,11 +434,49 @@ onBeforeUnmount(() => {
   overflow: visible;
 }
 
+.audit-title-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.75em;
+  flex-wrap: wrap;
+  margin-left: 1em;
+}
+
 .audit-total {
   align-self: center;
   color: var(--textPrimary);
   font-size: 0.8em;
   white-space: nowrap;
+}
+
+.audit-export {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25em;
+  white-space: nowrap;
+}
+
+.audit-export i {
+  font-size: 1.15em;
+}
+
+.audit-export:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.audit-export-error {
+  display: flex;
+  align-items: center;
+  gap: 0.4em;
+  margin: 0 1em 1em;
+  color: var(--red);
+  font-size: 0.85em;
+}
+
+.audit-export-error i {
+  font-size: 1.2em;
 }
 
 .audit-filters {

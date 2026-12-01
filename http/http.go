@@ -148,6 +148,9 @@ func NewHandlerWithSettings(
 	api.Handle("/settings", monkey(settingsPutHandler, "")).Methods("PUT")
 
 	api.Handle("/audit", monkey(auditGetHandler, "")).Methods("GET")
+	api.Handle("/audit/unread", monkey(auditUnreadHandler, "")).Methods("GET")
+	api.Handle("/audit/seen", monkey(auditSeenHandler, "")).Methods("POST")
+	api.Handle("/audit/export", monkey(auditExportHandler, "")).Methods("GET")
 
 	api.PathPrefix("/raw").Handler(monkey(rawHandler, "/api/raw")).Methods("GET")
 	api.PathPrefix("/preview/{size}/{path:.*}").

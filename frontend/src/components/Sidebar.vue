@@ -57,6 +57,14 @@
         >
           <i class="material-icons">history</i>
           <span>{{ $t("sidebar.auditLog") }}</span>
+          <span
+            v-if="unread > 0"
+            class="audit-unread"
+            aria-hidden="true"
+            :title="$t('audit.unreadBadge', { count: unread })"
+          >
+            {{ unread > 99 ? "99+" : unread }}
+          </span>
         </button>
       </div>
       <button
@@ -127,6 +135,7 @@
 <script>
 import { reactive } from "vue";
 import { mapActions, mapState } from "pinia";
+import { useAuditStore } from "@/stores/audit";
 import { useAuthStore } from "@/stores/auth";
 import { useFileStore } from "@/stores/file";
 import { useLayoutStore } from "@/stores/layout";
@@ -162,6 +171,10 @@ export default {
     ...mapState(useAuthStore, ["user", "isLoggedIn"]),
     ...mapState(useFileStore, ["isFiles", "reload"]),
     ...mapState(useLayoutStore, ["currentPromptName"]),
+    ...mapState(useAuditStore, ["unread"]),
+    auditAdmin() {
+      return this.user !== null && this.user.perm.admin;
+    },
     active() {
       return this.currentPromptName === "sidebar";
     },
@@ -228,9 +241,42 @@ export default {
       },
       immediate: true,
     },
+    auditAdmin: {
+      handler(isAdmin) {
+        const auditStore = useAuditStore();
+        if (isAdmin) {
+          auditStore.startPolling();
+        } else {
+          auditStore.reset();
+        }
+      },
+      immediate: true,
+    },
   },
   unmounted() {
     this.abortOngoingFetchUsage();
+    useAuditStore().stopPolling();
   },
 };
 </script>
+
+<style scoped>
+.audit-unread {
+  display: inline-block;
+  margin-left: 0.5em;
+  padding: 0.05em 0.45em;
+  border-radius: 1em;
+  background: var(--blue);
+  color: var(--iconSecondary);
+  font-size: 0.7em;
+  font-weight: 700;
+  line-height: 1.5;
+  text-align: center;
+  vertical-align: middle;
+}
+
+html[dir="rtl"] .audit-unread {
+  margin-left: 0;
+  margin-right: 0.5em;
+}
+</style>

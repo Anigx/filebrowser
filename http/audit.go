@@ -132,6 +132,40 @@ func describePublicDownload(d *data, r *http.Request) audit.Entry {
 	return entry
 }
 
+// auditUnreadResponse is returned by the unread and mark-seen endpoints.
+type auditUnreadResponse struct {
+	Unread int `json:"unread"`
+}
+
+var auditUnreadHandler = withAdmin(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
+	if d.store.Audit == nil {
+		return http.StatusInternalServerError, nil
+	}
+
+	unread, err := d.store.Audit.Unread(d.user.ID)
+	if err != nil {
+		return http.StatusInternalServerError, err
+	}
+	return renderJSON(w, r, auditUnreadResponse{Unread: unread})
+})
+
+// auditSeenHandler marks every entry currently stored as seen for the calling
+// admin. Viewing the log is itself not audited, so it never counts as new.
+var auditSeenHandler = withAdmin(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
+	if d.store.Audit == nil {
+		return http.StatusInternalServerError, nil
+	}
+
+	if err := d.store.Audit.MarkSeen(d.user.ID); err != nil {
+		return http.StatusInternalServerError, err
+	}
+	unread, err := d.store.Audit.Unread(d.user.ID)
+	if err != nil {
+		return http.StatusInternalServerError, err
+	}
+	return renderJSON(w, r, auditUnreadResponse{Unread: unread})
+})
+
 var auditGetHandler = withAdmin(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
 	if d.store.Audit == nil {
 		return http.StatusInternalServerError, nil

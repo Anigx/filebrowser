@@ -111,4 +111,11 @@ func ValidAction(action string) bool {
 type Store interface {
 	Add(entry *Entry) error
 	List(filter Filter) (*Page, error)
+	// ForEach walks every entry matching filter in newest-first order. It is
+	// used for streaming exports and returns the callback's first error.
+	ForEach(filter Filter, fn func(*Entry) error) error
+	// Unread reports how many stored entries userID has not seen yet.
+	Unread(userID uint) (int, error)
+	// MarkSeen records that userID has seen every entry currently stored.
+	MarkSeen(userID uint) error
 }

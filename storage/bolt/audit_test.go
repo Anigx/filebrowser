@@ -189,6 +189,95 @@ func TestAuditStoreConcurrentWrites(t *testing.T) {
 	}
 }
 
+func TestAuditStoreUnreadPerUser(t *testing.T) {
+	store := testAuditBackend(t, 100)
+	for i := 0; i < 3; i++ {
+		addAuditEntry(t, store, audit.Entry{
+			Action:  audit.ActionUpload,
+			Path:    fmt.Sprintf("/file-%d", i),
+			Success: true,
+		})
+	}
+
+	assertUnread(t, store, 1, 3)
+	assertUnread(t, store, 2, 3)
+
+	if err := store.MarkSeen(1); err != nil {
+		t.Fatalf("mark seen: %v", err)
+	}
+	assertUnread(t, store, 1, 0)
+	// A different admin has independent state.
+	assertUnread(t, store, 2, 3)
+
+	addAuditEntry(t, store, audit.Entry{Action: audit.ActionDelete, Success: true})
+	assertUnread(t, store, 1, 1)
+	assertUnread(t, store, 2, 4)
+
+	if err := store.MarkSeen(2); err != nil {
+		t.Fatalf("mark seen user 2: %v", err)
+	}
+	assertUnread(t, store, 1, 1)
+	assertUnread(t, store, 2, 0)
+}
+
+func TestAuditStoreUnreadIsCappedByStoredEntries(t *testing.T) {
+	store := testAuditBackend(t, 3)
+	for i := 0; i < 6; i++ {
+		addAuditEntry(t, store, audit.Entry{Action: audit.ActionUpload, Success: true})
+	}
+
+	// Six events were written but only three are still stored: a user who never
+	// opened the log must not see a larger count than the log can show.
+	assertUnread(t, store, 1, 3)
+
+	if err := store.MarkSeen(1); err != nil {
+		t.Fatalf("mark seen: %v", err)
+	}
+	assertUnread(t, store, 1, 0)
+
+	addAuditEntry(t, store, audit.Entry{Action: audit.ActionUpload, Success: true})
+	assertUnread(t, store, 1, 1)
+}
+
+func TestAuditStoreSeenPersistsAcrossReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db")
+	db, err := storm.Open(path)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	store := auditBackend{db: db, maxEntries: 100}
+	addAuditEntry(t, store, audit.Entry{Action: audit.ActionUpload, Success: true})
+	addAuditEntry(t, store, audit.Entry{Action: audit.ActionDownload, Success: true})
+
+	if err := store.MarkSeen(7); err != nil {
+		t.Fatalf("mark seen: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close db: %v", err)
+	}
+
+	reopened, err := storm.Open(path)
+	if err != nil {
+		t.Fatalf("reopen db: %v", err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+
+	reopenedStore := auditBackend{db: reopened, maxEntries: 100}
+	assertUnread(t, reopenedStore, 7, 0)
+	assertUnread(t, reopenedStore, 8, 2)
+}
+
+func assertUnread(t *testing.T, store audit.Store, userID uint, want int) {
+	t.Helper()
+	got, err := store.Unread(userID)
+	if err != nil {
+		t.Fatalf("unread user %d: %v", userID, err)
+	}
+	if got != want {
+		t.Fatalf("unread user %d = %d, want %d", userID, got, want)
+	}
+}
+
 func timePtr(value time.Time) *time.Time {
 	return &value
 }
