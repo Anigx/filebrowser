@@ -106,8 +106,10 @@ misleading.
   defaults. A fallback session still has the account's existing file permissions.
   Legacy passwords are never restored from retired hashes.
 - Every release must record source commit, immutable image ID, architecture, and
-  the exact unit/browser/restore tests executed. A local image tag alone is not
-  provenance.
+  the exact unit/browser/restore tests executed. For a GHCR package, record the
+  version tag and index digest as well. The mutable `latest` alias tracks the
+  most recently published stable index; use its version tag or digest to verify
+  provenance or roll back.
 
 ## Release gate
 

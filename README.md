@@ -31,8 +31,10 @@ For deployment:
   See [`docs/command-execution.md`](docs/command-execution.md).
 - **Run it unprivileged in the supplied hardened Compose profile**, mounting only
   the directory intended for service. See [`docs/deployment.md`](docs/deployment.md).
-- **Treat a source commit, image ID and acceptance evidence as one release.** A
-  mutable local tag alone is not release provenance.
+- **Record the source commit, image identity, and acceptance evidence for each
+  release.** For GHCR packages, use the version tag and index digest for release
+  provenance and rollback. `latest` is a mutable shortcut to the most recently
+  published stable index; automatic updates remain an operator decision.
 
 ## Documentation
 

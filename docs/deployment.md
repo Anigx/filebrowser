@@ -17,6 +17,13 @@ The registry selects Linux AMD64 or ARM64. See the
 Back up existing deployment data before upgrading, and follow the same runtime
 and HTTPS requirements below.
 
+`ghcr.io/anigx/filebrowser:latest` is a convenience alias for the most recently
+published stable package. It resolves to the same multi-platform index as that
+release's version tag. For reproducible deployments, rollback, and release
+provenance, use a version tag or pin the index digest. Choosing `latest` does not
+update a running container by itself; pulling and redeploying, including any
+automatic updates, is an operator decision.
+
 ## Build from this checkout
 
 Requirements: Docker Engine with BuildKit and Docker Compose v2 or newer. Run

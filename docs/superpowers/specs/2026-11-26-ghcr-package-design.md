@@ -15,14 +15,20 @@ Keep the existing GitHub release and tag intact; do not deploy the package.
 
 ## Design and publication
 
-- Add a reusable, manually dispatched fork-only workflow for an existing
-  public GitHub release. Resolve the release tag and require a matching
-  successful `ci.yaml` run with deployment and browser acceptance. Build the
-  hardened image using the tagged source and existing Dockerfile.
+- Publish automatically for stable GitHub releases in this fork. Use
+  `release: published` for release events and successful tag CI completion for
+  releases created by CI with `GITHUB_TOKEN`, since that token does not trigger
+  release workflows. Keep manual dispatch from `master` for existing stable
+  releases. Resolve the release tag and require a matching successful `ci.yaml`
+  run with deployment and browser acceptance. Build the hardened image using
+  the tagged source and existing Dockerfile.
 - Build and smoke-test `linux/amd64` and `linux/arm64` on native Linux runners.
-  Promote the tested images by digest into one versioned tag; do not publish a
-  mutable `latest` alias. For a tag already in the registry, fail rather than
-  replace it. Record the source commit and platform and index digests.
+  Promote the tested images by digest into a versioned tag. Fail if that version
+  tag already exists. Then move `latest` using the same platform digests and
+  verify that both tags resolve to the same index digest. `latest` is a mutable
+  convenience alias for the most recently published stable package. Record the
+  source commit and platform and index digests; use the version tag or digest
+  for rollback and provenance. Automatic deployment updates are operator opt-in.
 - Document `docker pull` and the Compose `FILEBROWSER_IMAGE` setting. Verify the
   final manifest and unauthenticated registry access. If GitHub initializes
   the first package as private, use the supported GitHub package settings to
