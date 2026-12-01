@@ -60,7 +60,8 @@ func hydrateUserSecurity(tx *bolt.Tx, user *users.User) error {
 		return err
 	}
 	user.SessionVersion = state.Epoch
-	user.KeyOnly = len(state.Keys) != 0
+	user.HasSecurityKeys = len(state.Keys) != 0
+	user.KeyOnly = user.HasSecurityKeys && !state.PasswordFallback
 	return nil
 }
 
@@ -117,7 +118,7 @@ func (st usersBackend) Update(user *users.User, fields ...string) error {
 func (st usersBackend) updateApproved(user *users.User, approval *users.WriteApproval, fields ...string) error {
 	var next *users.User
 	var epoch uint64
-	var keyOnly bool
+	var hasKeys, keyOnly bool
 	err := st.db.Bolt.Update(func(tx *bolt.Tx) error {
 		if err := st.checkApproval(tx, approval, user.ID); err != nil {
 			return err
@@ -135,7 +136,8 @@ func (st usersBackend) updateApproved(user *users.User, approval *users.WriteApp
 		}
 		oldPassword := current.Password
 		next = current
-		keyOnly = len(state.Keys) != 0
+		hasKeys = len(state.Keys) != 0
+		keyOnly = hasKeys && !state.PasswordFallback
 		if len(fields) == 0 {
 			if user.SessionVersion != state.Epoch {
 				return users.ErrStaleSecurityState
@@ -147,7 +149,7 @@ func (st usersBackend) updateApproved(user *users.User, approval *users.WriteApp
 		if keyOnly && next.Password != oldPassword {
 			return users.ErrKeyOnlyAccount
 		}
-		if keyOnly && len(next.Username) > users.MaxSecurityKeyUsernameBytes {
+		if hasKeys && (next.Password == "" && state.PasswordFallback || len(next.Username) > users.MaxSecurityKeyUsernameBytes) {
 			return fberrors.ErrInvalidDataType
 		}
 		if err := st.saveUser(tx, next); err != nil {
@@ -160,7 +162,7 @@ func (st usersBackend) updateApproved(user *users.User, approval *users.WriteApp
 		return writeUserSecurity(tx, user.ID, state)
 	})
 	if err == nil {
-		user.SessionVersion, user.KeyOnly = epoch, keyOnly
+		user.SessionVersion, user.KeyOnly, user.HasSecurityKeys = epoch, keyOnly, hasKeys
 	}
 	return err
 }

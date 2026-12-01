@@ -39,8 +39,10 @@ type User struct {
 	// SessionVersion is persisted and included in every token. Incrementing it
 	// revokes all previously issued sessions for this user, including after a
 	// process restart.
-	SessionVersion uint64 `json:"-" yaml:"-"`
-	KeyOnly        bool   `json:"-" yaml:"-"`
+	SessionVersion  uint64 `json:"-" yaml:"-"`
+	HasSecurityKeys bool   `json:"-" yaml:"-"`
+	// KeyOnly marks an enrolled account without a usable password.
+	KeyOnly bool `json:"-" yaml:"-"`
 }
 
 // GetRules implements rules.Provider.

@@ -112,26 +112,33 @@ func (s userSecurityBackend) change(id uint, epoch uint64, approval *users.Write
 		switch {
 		case len(state.Keys) == 0:
 			if len(previousState.Keys) == 0 || user.Password == "" ||
-				user.Password == previousHash || user.Password == previousState.RetiredHash {
+				!previousState.PasswordFallback && (user.Password == previousHash || user.Password == previousState.RetiredHash) {
 				return fberrors.ErrEmptyPassword
 			}
 			state.Handle, state.RetiredHash = nil, ""
+			state.PasswordFallback = false
 		case len(previousState.Keys) == 0:
-			random, err := users.RandomPwd(32)
-			if err != nil {
-				return err
-			}
-			user.Password, err = users.HashPwd(random)
-			if err != nil {
-				return err
-			}
-			state.RetiredHash = previousHash
-		default:
 			user.Password = previousHash
-			state.Handle, state.RetiredHash = previousState.Handle, previousState.RetiredHash
+			state.PasswordFallback = previousHash != ""
+			state.RetiredHash = ""
+		default:
+			state.Handle = previousState.Handle
+			switch {
+			case state.PasswordFallback:
+				if user.Password == "" || !previousState.PasswordFallback &&
+					(user.Password == previousHash || user.Password == previousState.RetiredHash) {
+					return fberrors.ErrEmptyPassword
+				}
+				state.RetiredHash = ""
+			case previousState.PasswordFallback:
+				return fberrors.ErrInvalidDataType
+			default:
+				user.Password = previousHash
+				state.RetiredHash = previousState.RetiredHash
+			}
 		}
 		if len(state.Keys) != 0 {
-			if len(state.Handle) != 32 || state.RetiredHash == "" || len(user.Username) > users.MaxSecurityKeyUsernameBytes {
+			if len(state.Handle) != 32 || len(user.Username) > users.MaxSecurityKeyUsernameBytes {
 				return fberrors.ErrInvalidDataType
 			}
 			seen := make(map[string]bool, len(state.Keys))

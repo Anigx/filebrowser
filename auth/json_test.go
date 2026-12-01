@@ -22,11 +22,11 @@ func (s singleJSONUserStore) Get(string, bool, interface{}) (*users.User, error)
 	return s.user, nil
 }
 
-func TestJSONAuthRejectsKeyOnlyAccount(t *testing.T) {
+func TestJSONAuthPasswordPolicy(t *testing.T) {
 	const body = `{"username":"alice","password":"former-password"}`
 	hash, err := users.HashPwd("former-password")
 	require.NoError(t, err)
-	account := &users.User{ID: 1, Username: "alice", Password: hash}
+	account := &users.User{ID: 1, Username: "alice", Password: hash, HasSecurityKeys: true}
 	store := singleJSONUserStore{user: account}
 	login := func() (*users.User, error) {
 		r := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(body))

@@ -11,6 +11,7 @@ import (
 	"github.com/asdine/storm/v3"
 	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/stretchr/testify/require"
+	bolt "go.etcd.io/bbolt"
 	"gopkg.in/yaml.v3"
 
 	fberrors "github.com/filebrowser/filebrowser/v2/errors"
@@ -61,15 +62,16 @@ func TestSecurityStateAtomicAndPrivate(t *testing.T) {
 	st, err = NewStorage(db)
 	require.NoError(t, err)
 
-	keyOnly, err := st.Users.Get("", false, "alice")
+	enrolled, err := st.Users.Get("", false, "alice")
 	require.NoError(t, err)
-	require.True(t, keyOnly.KeyOnly)
-	require.EqualValues(t, 1, keyOnly.SessionVersion)
-	require.NotEmpty(t, keyOnly.Password)
-	require.NotEqual(t, "previous-hash", keyOnly.Password)
+	require.False(t, enrolled.KeyOnly)
+	require.True(t, enrolled.HasSecurityKeys)
+	require.EqualValues(t, 1, enrolled.SessionVersion)
+	require.Equal(t, "previous-hash", enrolled.Password)
 	state, err := st.SecurityKeys.Get(u.ID)
 	require.NoError(t, err)
-	require.Equal(t, "previous-hash", state.RetiredHash)
+	require.Empty(t, state.RetiredHash)
+	require.True(t, state.PasswordFallback)
 	require.Len(t, state.Keys, 1)
 	require.ErrorIs(t, st.Users.Update(&users.User{ID: u.ID, Username: strings.Repeat("a", 257)}, "Username"), fberrors.ErrInvalidDataType)
 
@@ -85,8 +87,10 @@ func TestSecurityStateAtomicAndPrivate(t *testing.T) {
 	require.Equal(t, state.Epoch, currentKeys.Epoch, "reading a key must not revoke current sessions")
 	require.EqualValues(t, 3, currentKeys.Keys[0].Credential.Authenticator.SignCount)
 
+	publicUser := *enrolled
+	publicUser.Password = "" // As in the user HTTP API.
 	for _, encode := range []func(any) ([]byte, error){json.Marshal, yaml.Marshal} {
-		out, err := encode(keyOnly)
+		out, err := encode(publicUser)
 		require.NoError(t, err)
 		require.NotContains(t, string(out), "test-public-key")
 		require.NotContains(t, string(out), "previous-hash")
@@ -94,26 +98,59 @@ func TestSecurityStateAtomicAndPrivate(t *testing.T) {
 		require.NotContains(t, string(out), "essionversion")
 		require.NotContains(t, string(out), "eyOnly")
 		require.NotContains(t, string(out), "keyonly")
+		require.NotContains(t, strings.ToLower(string(out)), "hassecuritykeys")
 	}
 
 	before.Locale = "de"
 	require.Error(t, st.Users.Update(before))
-	require.Error(t, st.Users.Update(&users.User{ID: u.ID, Password: "replacement-hash"}, "Password"))
 	require.NoError(t, st.Users.Update(&users.User{ID: u.ID, Locale: "de"}, "Locale"))
 	updated, err := st.Users.Get("", false, u.ID)
 	require.NoError(t, err)
-	require.True(t, updated.KeyOnly)
+	require.True(t, updated.HasSecurityKeys)
+	require.False(t, updated.KeyOnly)
 	require.EqualValues(t, 1, updated.SessionVersion, "profile preferences must not sign the user out")
 	require.Equal(t, "de", updated.Locale)
-	require.Equal(t, keyOnly.Password, updated.Password)
+	require.Equal(t, enrolled.Password, updated.Password)
 
 	updated.Locale = "en"
+	updated.Password = "replacement-hash"
 	require.NoError(t, st.Users.Update(updated))
 	snapshot, err := st.SecurityKeys.Get(u.ID)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, snapshot.Epoch)
 	require.Len(t, snapshot.Keys, 1)
-	require.Equal(t, "previous-hash", snapshot.RetiredHash)
+	require.Empty(t, snapshot.RetiredHash)
+
+	// Simulate data written by the previous version, before PasswordFallback.
+	require.NoError(t, db.Bolt.Update(func(tx *bolt.Tx) error {
+		snapshot.PasswordFallback = false
+		snapshot.RetiredHash = "retired-hash"
+		return writeUserSecurity(tx, u.ID, snapshot)
+	}))
+	legacy, err := st.Users.Get("", false, u.ID)
+	require.NoError(t, err)
+	require.True(t, legacy.KeyOnly)
+	require.True(t, legacy.HasSecurityKeys)
+	require.Equal(t, "replacement-hash", legacy.Password)
+	require.ErrorIs(t, st.Users.Update(&users.User{ID: u.ID, Password: "retired-hash"}, "Password"), users.ErrKeyOnlyAccount)
+	require.ErrorIs(t, st.SecurityKeys.Change(u.ID, snapshot.Epoch, func(_ *users.User, state *users.SecurityState) error {
+		state.Keys = nil
+		return nil
+	}), fberrors.ErrEmptyPassword)
+	require.NoError(t, st.SecurityKeys.Change(u.ID, snapshot.Epoch, func(user *users.User, state *users.SecurityState) error {
+		user.Password = "new-fallback-hash"
+		state.PasswordFallback = true
+		return nil
+	}))
+	require.NoError(t, st.SecurityKeys.Change(u.ID, snapshot.Epoch+1, func(_ *users.User, state *users.SecurityState) error {
+		state.Keys = nil
+		return nil
+	}))
+	reset, err := st.Users.Get("", false, u.ID)
+	require.NoError(t, err)
+	require.False(t, reset.HasSecurityKeys)
+	require.False(t, reset.KeyOnly)
+	require.Equal(t, "new-fallback-hash", reset.Password)
 
 	require.NoError(t, st.Users.Delete(u.ID))
 	_, err = st.SecurityKeys.Get(u.ID)

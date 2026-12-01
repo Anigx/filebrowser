@@ -23,10 +23,13 @@ type SecurityKey struct {
 }
 
 type SecurityState struct {
-	Epoch       uint64
-	Handle      []byte
-	Keys        []SecurityKey
+	Epoch  uint64 // Invalidates sessions and ceremonies after account changes.
+	Handle []byte // Stable WebAuthn user handle while keys are enrolled.
+	Keys   []SecurityKey
+	// RetiredHash prevents legacy accounts from reusing their retired password.
 	RetiredHash string
+	// PasswordFallback is absent (false) in legacy data.
+	PasswordFallback bool
 }
 
 type SecurityStore interface {
