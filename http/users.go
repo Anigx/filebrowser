@@ -304,11 +304,12 @@ var userPutHandler = withSelfOrAdmin(func(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	if needsProof && d.store.SecurityKeys != nil {
-		err = d.store.SecurityKeys.UpdateApproved(accountWriteApproval(d, targetUser.SessionVersion), req.Data, req.Which...)
-	} else {
-		err = d.store.Users.Update(req.Data, req.Which...)
-	}
+	err = d.store.Share.WithPathMutation(func() error {
+		if needsProof && d.store.SecurityKeys != nil {
+			return d.store.SecurityKeys.UpdateApproved(accountWriteApproval(d, targetUser.SessionVersion), req.Data, req.Which...)
+		}
+		return d.store.Users.Update(req.Data, req.Which...)
+	})
 	if err != nil {
 		if errors.Is(err, fberrors.ErrPermissionDenied) || errors.Is(err, fberrors.ErrInvalidDataType) {
 			return securityKeyChangeError(err)

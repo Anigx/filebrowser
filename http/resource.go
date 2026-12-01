@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -173,16 +172,15 @@ func resourceDeleteHandler(fileCache FileCache, uploadCaches ...UploadCache) han
 		}
 
 		err = d.RunHook(func() error {
-			return d.user.Fs.RemoveAll(slashClean(r.URL.Path))
+			return mutateRevokingShares(d, file.Path, func() error {
+				return d.user.Fs.RemoveAll(slashClean(r.URL.Path))
+			})
 		}, "delete", r.URL.Path, "", d.user)
 
 		if err != nil {
 			return errToStatus(err), err
 		}
 
-		if err = d.store.Share.DeleteWithPathPrefix(file.Path, d.user.ID); err != nil {
-			log.Printf("WARNING: Error(s) occurred while deleting associated shares with file: %s", err)
-		}
 		if uploadCache != nil {
 			uploadCache.InvalidatePathPrefix(file.RealPath())
 		}
@@ -513,13 +511,9 @@ func patchAction(ctx context.Context, action, src, dst string, d *data, fileCach
 			return err
 		}
 
-		if err := fileutils.MoveFile(d.user.Fs, file.Path, slashClean(dst), d.settings.FileMode, d.settings.DirMode); err != nil {
-			return err
-		}
-		if err := d.store.Share.DeleteWithPathPrefix(src, d.user.ID); err != nil {
-			log.Printf("WARNING: Error(s) occurred while deleting associated shares with renamed file: %s", err)
-		}
-		return nil
+		return mutateRevokingShares(d, file.Path, func() error {
+			return fileutils.MoveFile(d.user.Fs, file.Path, slashClean(dst), d.settings.FileMode, d.settings.DirMode)
+		})
 	default:
 		return fmt.Errorf("unsupported action %s: %w", action, fberrors.ErrInvalidRequestParams)
 	}

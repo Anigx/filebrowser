@@ -230,8 +230,27 @@ var sharePostHandler = withPermShare(func(w http.ResponseWriter, r *http.Request
 		Token:        token,
 	}
 
-	if err := d.store.Share.Save(s); err != nil {
-		return http.StatusInternalServerError, err
+	status = http.StatusInternalServerError
+	err = d.store.Share.WithPathMutation(func() error {
+		// Recheck after taking the lock. A mutation may have removed the
+		// target since the initial stat, or an admin may have changed scope.
+		owner, err := d.store.Users.Get(d.server.Root, d.server.FollowExternalSymlinks, s.UserID)
+		if err != nil {
+			status = errToStatus(err)
+			return err
+		}
+		if owner.Scope != d.user.Scope || !owner.Perm.Share || !owner.Perm.Download {
+			status = http.StatusForbidden
+			return fberrors.ErrPermissionDenied
+		}
+		if _, err := owner.Fs.Stat(s.Path); err != nil {
+			status = errToStatus(err)
+			return err
+		}
+		return d.store.Share.Save(s)
+	})
+	if err != nil {
+		return status, err
 	}
 
 	return renderJSON(w, r, toShareResponse(s))

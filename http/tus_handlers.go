@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -375,15 +374,14 @@ func tusDeleteUpload(r *http.Request, d *data, cache UploadCache) (int, error) {
 		return http.StatusNotFound, nil
 	}
 
-	err = d.user.Fs.RemoveAll(slashClean(r.URL.Path))
+	err = mutateRevokingShares(d, file.Path, func() error {
+		return d.user.Fs.RemoveAll(slashClean(r.URL.Path))
+	})
 	if err != nil {
 		return errToStatus(err), err
 	}
 
 	cache.Complete(file.RealPath())
-	if err = d.store.Share.DeleteWithPathPrefix(file.Path, d.user.ID); err != nil {
-		log.Printf("WARNING: Error(s) occurred while deleting associated shares with file: %s", err)
-	}
 	d.recordEntry(r, audit.Entry{
 		Action:  audit.ActionDelete,
 		Path:    slashClean(r.URL.Path),
