@@ -97,7 +97,10 @@ jobs:
   acceptance:
     name: Deployment and browser acceptance
     needs: [build]
-    if: github.repository == 'Anigx/filebrowser' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: >-
+      github.repository == 'Anigx/filebrowser' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -189,4 +192,3 @@ jobs:
           version=$(sh docker/package-release.sh validate-tag "$RELEASE_TAG")
           gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" \
             --notes "Container package: \`ghcr.io/anigx/filebrowser:$version\`. Published separately after both platform images pass package acceptance."
-
