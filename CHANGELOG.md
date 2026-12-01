@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## 2.66.2 (2026-12-01)
+
+### Bug Fixes
+
+* remove the obsolete upstream shutdown and archive notices from the settings UI, all locales, the startup log, documentation and templates; the Anigx fork is actively maintained, and the security policy keeps a private reporting channel for this fork
+
 ## 2.66.1 (2026-12-01)
 
 ### Bug Fixes
