@@ -213,7 +213,7 @@ type keyAction struct {
 
 func keyOperationAllowed(user *users.User, op keyAction) bool {
 	switch op.Action {
-	case "create-user":
+	case "create-user", "update-settings":
 		return op.TargetID == 0 && op.KeyID == "" && user.Perm.Admin
 	case "delete-user", "update-user":
 		return op.TargetID != 0 && op.KeyID == "" && (op.TargetID == user.ID || user.Perm.Admin)

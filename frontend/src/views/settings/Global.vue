@@ -248,9 +248,11 @@
 <script setup lang="ts">
 import { settings as api } from "@/api";
 import { StatusError } from "@/api/utils";
+import { verify } from "@/api/securityKeys";
 import Rules from "@/components/settings/Rules.vue";
 import Themes from "@/components/settings/Themes.vue";
 import UserForm from "@/components/settings/UserForm.vue";
+import { useAuthStore } from "@/stores/auth";
 import { useLayoutStore } from "@/stores/layout";
 import { enableExec } from "@/utils/constants";
 import { getTheme, setTheme } from "@/utils/theme";
@@ -275,6 +277,7 @@ const $showSuccess = inject<IToastSuccess>("$showSuccess")!;
 const { t } = useI18n();
 
 const layoutStore = useLayoutStore();
+const authStore = useAuthStore();
 
 const formattedChunkSize = computed({
   get() {
@@ -362,12 +365,14 @@ const save = async () => {
     .split(" ")
     .filter((s) => s !== "");
 
-  if (newSettings.branding.theme !== getTheme()) {
-    setTheme(newSettings.branding.theme);
-  }
-
   try {
-    await api.update(newSettings);
+    const proof = authStore.user?.hasSecurityKeys
+      ? await verify("update-settings", 0)
+      : undefined;
+    await api.update(newSettings, proof);
+    if (newSettings.branding.theme !== getTheme()) {
+      setTheme(newSettings.branding.theme);
+    }
     $showSuccess(t("settings.settingsUpdated"));
   } catch (e: any) {
     $showError(e);

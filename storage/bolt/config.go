@@ -2,8 +2,10 @@ package bolt
 
 import (
 	"github.com/asdine/storm/v3"
+	bolt "go.etcd.io/bbolt"
 
 	"github.com/filebrowser/filebrowser/v2/settings"
+	"github.com/filebrowser/filebrowser/v2/users"
 )
 
 type settingsBackend struct {
@@ -17,6 +19,15 @@ func (s settingsBackend) Get() (*settings.Settings, error) {
 
 func (s settingsBackend) Save(set *settings.Settings) error {
 	return save(s.db, "settings", set)
+}
+
+func (s settingsBackend) SaveApproved(set *settings.Settings, approval users.WriteApproval) error {
+	return s.db.Bolt.Update(func(tx *bolt.Tx) error {
+		if err := (usersBackend{db: s.db}).checkApproval(tx, &approval, 0); err != nil {
+			return err
+		}
+		return s.db.WithTransaction(tx).Set("config", "settings", set)
+	})
 }
 
 func (s settingsBackend) GetServer() (*settings.Server, error) {

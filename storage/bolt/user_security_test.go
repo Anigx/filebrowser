@@ -16,6 +16,7 @@ import (
 
 	fberrors "github.com/filebrowser/filebrowser/v2/errors"
 	"github.com/filebrowser/filebrowser/v2/sessions"
+	"github.com/filebrowser/filebrowser/v2/settings"
 	"github.com/filebrowser/filebrowser/v2/users"
 )
 
@@ -170,12 +171,19 @@ func TestAccountWriteChecksSessionAndTargetAtCommit(t *testing.T) {
 	require.NoError(t, st.Sessions.Create(sessions.Session{ID: "live", UserID: admin.ID, ExpiresAt: time.Now().Add(time.Hour)}))
 	approval := users.WriteApproval{ActorID: admin.ID, SessionID: "live"}
 	require.ErrorIs(t, st.SecurityKeys.InsertApproved(approval, target), fberrors.ErrInvalidDataType)
+	set := &settings.Settings{Key: []byte("settings-test-key")}
+	require.NoError(t, st.Settings.SaveApproved(set, approval))
 	require.NoError(t, st.SecurityKeys.UpdateApproved(approval, &users.User{ID: target.ID, Scope: "/new"}, "Scope"))
 	require.ErrorIs(t, st.SecurityKeys.UpdateApproved(approval, &users.User{ID: target.ID, Scope: "/stale"}, "Scope"), users.ErrStaleSecurityState)
 	require.NoError(t, st.Sessions.Revoke("live"))
 	approval.TargetEpoch = 1
 	require.Error(t, st.SecurityKeys.DeleteApproved(approval, target.ID))
 	require.Error(t, st.SecurityKeys.InsertApproved(approval, &users.User{Username: "fresh", Password: "hash"}))
+	set.Signup = true
+	require.ErrorIs(t, st.Settings.SaveApproved(set, approval), fberrors.ErrPermissionDenied)
+	persisted, err := st.Settings.Get()
+	require.NoError(t, err)
+	require.False(t, persisted.Signup)
 	got, err := st.Users.Get("", false, target.ID)
 	require.NoError(t, err)
 	require.Equal(t, "/new", got.Scope)

@@ -10,6 +10,7 @@ import (
 type StorageBackend interface {
 	Get() (*Settings, error)
 	Save(*Settings) error
+	SaveApproved(*Settings, users.WriteApproval) error
 	GetServer() (*Server, error)
 	SaveServer(*Server) error
 }
@@ -71,6 +72,20 @@ var defaultEvents = []string{
 
 // Save saves the settings for the current instance.
 func (s *Storage) Save(set *Settings) error {
+	if err := prepareSettings(set); err != nil {
+		return err
+	}
+	return s.back.Save(set)
+}
+
+func (s *Storage) SaveApproved(set *Settings, approval users.WriteApproval) error {
+	if err := prepareSettings(set); err != nil {
+		return err
+	}
+	return s.back.SaveApproved(set, approval)
+}
+
+func prepareSettings(set *Settings) error {
 	if len(set.Key) == 0 {
 		return fberrors.ErrEmptyKey
 	}
@@ -110,11 +125,6 @@ func (s *Storage) Save(set *Settings) error {
 		if _, ok := set.Commands["after_"+event]; !ok {
 			set.Commands["after_"+event] = []string{}
 		}
-	}
-
-	err := s.back.Save(set)
-	if err != nil {
-		return err
 	}
 
 	return nil
