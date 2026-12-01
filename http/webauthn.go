@@ -124,7 +124,7 @@ func (a *securityKeyAuth) loginStart(w http.ResponseWriter, r *http.Request, d *
 		return http.StatusForbidden, nil
 	}
 	account, err := d.store.Users.Get(d.server.Root, d.server.FollowExternalSymlinks, req.Username)
-	if err != nil || !account.KeyOnly {
+	if err != nil || !account.HasSecurityKeys {
 		return http.StatusForbidden, nil
 	}
 	state, err := d.store.SecurityKeys.Get(account.ID)
@@ -137,11 +137,11 @@ func (a *securityKeyAuth) loginStart(w http.ResponseWriter, r *http.Request, d *
 
 func (a *securityKeyAuth) assertion(d *data, c keyChallenge, raw []byte) (*users.User, bool) {
 	user, err := d.store.Users.Get(d.server.Root, d.server.FollowExternalSymlinks, c.actorID)
-	if err != nil || !user.KeyOnly || user.SessionVersion != c.actorEpoch {
+	if err != nil || !user.HasSecurityKeys || user.SessionVersion != c.actorEpoch {
 		return nil, false
 	}
 	state, err := d.store.SecurityKeys.Get(user.ID)
-	if err != nil || state.Epoch != c.actorEpoch {
+	if err != nil || state.Epoch != c.actorEpoch || len(state.Keys) == 0 {
 		return nil, false
 	}
 	parsed, err := protocol.ParseCredentialRequestResponseBytes(raw)
@@ -215,7 +215,7 @@ func (a *securityKeyAuth) verifyStart(w http.ResponseWriter, r *http.Request, d 
 	if !decodeKeyRequest(w, r, &op) || len(op.KeyID) > 2048 {
 		return http.StatusBadRequest, nil
 	}
-	if !d.user.KeyOnly || !keyOperationAllowed(d.user, op) {
+	if !d.user.HasSecurityKeys || !keyOperationAllowed(d.user, op) {
 		return http.StatusForbidden, nil
 	}
 	state, err := d.store.SecurityKeys.Get(d.user.ID)
@@ -269,7 +269,7 @@ func (a *securityKeyAuth) verifyFinish(w http.ResponseWriter, r *http.Request, d
 }
 
 func (a *securityKeyAuth) fresh(d *data, op keyAction, epoch uint64, password, proof string) bool {
-	if !d.user.KeyOnly {
+	if !d.user.HasSecurityKeys {
 		return users.CheckPwd(password, d.user.Password)
 	}
 	if a == nil || !keyOperationAllowed(d.user, op) {
@@ -302,7 +302,7 @@ func (a *securityKeyAuth) registerStart(w http.ResponseWriter, r *http.Request, 
 	if err != nil {
 		return http.StatusInternalServerError, err
 	}
-	if state.Epoch != d.user.SessionVersion || d.user.LockPassword && !d.user.KeyOnly ||
+	if state.Epoch != d.user.SessionVersion || d.user.LockPassword && !d.user.HasSecurityKeys ||
 		!a.fresh(d, keyAction{Action: "add-key", TargetID: d.user.ID}, state.Epoch, req.CurrentPassword, req.Proof) {
 		return http.StatusForbidden, nil
 	}
@@ -409,9 +409,11 @@ func (a *securityKeyAuth) remove(w http.ResponseWriter, r *http.Request, d *data
 	var passwordHash string
 	var removeID []byte
 	if req.KeyID == "" {
-		passwordHash, err = users.NewPasswordAfterKeyRemoval(req.NewPassword, state.RetiredHash, d.settings.MinimumPasswordLength)
-		if err != nil {
-			return http.StatusBadRequest, err
+		if !state.PasswordFallback || req.NewPassword != "" {
+			passwordHash, err = users.NewPasswordAfterKeyRemoval(req.NewPassword, state.RetiredHash, d.settings.MinimumPasswordLength)
+			if err != nil {
+				return http.StatusBadRequest, err
+			}
 		}
 	} else {
 		removeID, err = base64.RawURLEncoding.DecodeString(req.KeyID)
@@ -424,7 +426,9 @@ func (a *securityKeyAuth) remove(w http.ResponseWriter, r *http.Request, d *data
 			if target == d.user.ID && current.LockPassword {
 				return fberrors.ErrPermissionDenied
 			}
-			current.Password = passwordHash
+			if passwordHash != "" {
+				current.Password = passwordHash
+			}
 			state.Keys = nil
 			return nil
 		}

@@ -40,6 +40,7 @@ type userInfo struct {
 	AceEditorTheme        string            `json:"aceEditorTheme"`
 	SessionVersion        uint64            `json:"sessionVersion"`
 	KeyOnly               bool              `json:"keyOnly,omitempty"`
+	HasSecurityKeys       bool              `json:"hasSecurityKeys,omitempty"`
 }
 
 type authToken struct {
@@ -252,6 +253,7 @@ func printToken(w http.ResponseWriter, d *data, user *users.User, tokenExpiratio
 			AceEditorTheme:        user.AceEditorTheme,
 			SessionVersion:        user.SessionVersion,
 			KeyOnly:               user.KeyOnly,
+			HasSecurityKeys:       user.HasSecurityKeys,
 		},
 		RegisteredClaims: jwt.RegisteredClaims{
 			IssuedAt:  jwt.NewNumericDate(time.Now()),

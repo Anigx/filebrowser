@@ -34,7 +34,7 @@ func authorizeUserChange(d *data, action string, target uint, epoch uint64, pass
 	if d.keyAuth.fresh(d, keyAction{Action: action, TargetID: target}, epoch, password, proof) {
 		return 0, nil
 	}
-	if d.user.KeyOnly {
+	if d.user.HasSecurityKeys {
 		return http.StatusForbidden, nil
 	}
 	return http.StatusBadRequest, fberrors.ErrCurrentPasswordIncorrect

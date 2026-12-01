@@ -40,7 +40,10 @@ func TestWebAuthnChallengeLifecycle(t *testing.T) {
 
 func TestWebAuthnProofBoundToActionTargetAndSession(t *testing.T) {
 	a := &securityKeyAuth{cache: newKeyChallengeCache()}
-	d := &data{user: &users.User{ID: 1, KeyOnly: true, SessionVersion: 3, Perm: users.Permissions{Admin: true}}, sessionID: "current"}
+	password, err := users.HashPwd("fallback-password")
+	require.NoError(t, err)
+	d := &data{user: &users.User{ID: 1, HasSecurityKeys: true, Password: password, SessionVersion: 3, Perm: users.Permissions{Admin: true}}, sessionID: "current"}
+	require.False(t, a.fresh(d, keyAction{Action: "reset-keys", TargetID: 2}, 5, "fallback-password", ""))
 	proof, err := a.cache.put(keyChallenge{
 		purpose: "proof", action: "reset-keys", actorID: 1, actorEpoch: 3, targetID: 2, targetEpoch: 5, sessionID: "current",
 	}, time.Minute)
@@ -68,6 +71,10 @@ func TestWebAuthnLoginAuthorization(t *testing.T) {
 		state.Keys = []users.SecurityKey{{Credential: webauthn.Credential{ID: []byte("key"), PublicKey: []byte("pub")}}}
 		return nil
 	}))
+	account, err := st.Users.Get("", false, uint(1))
+	require.NoError(t, err)
+	require.False(t, account.KeyOnly)
+	require.True(t, account.HasSecurityKeys)
 	handler, err := NewHandler(nil, nil, nil, st, &settings.Server{Root: t.TempDir()}, fstest.MapFS{})
 	require.NoError(t, err)
 	call := func(path, origin string, payload any) *httptest.ResponseRecorder {
@@ -129,10 +136,10 @@ func TestWebAuthnCredentialManagement(t *testing.T) {
 	}
 	require.Equal(t, http.StatusForbidden, call(`{"newPassword":"target-new-password"}`))
 	require.Equal(t, http.StatusBadRequest, call(`{"keyID":"a2V5","currentPassword":"admin-current-password"}`))
-	require.Equal(t, http.StatusBadRequest, call(`{"currentPassword":"admin-current-password","newPassword":"target-retired-password"}`))
-	require.Equal(t, http.StatusNoContent, call(`{"currentPassword":"admin-current-password","newPassword":"target-new-password"}`))
+	require.Equal(t, http.StatusNoContent, call(`{"currentPassword":"admin-current-password"}`))
 	recovered, err := st.Users.Get("", false, target.ID)
 	require.NoError(t, err)
 	require.False(t, recovered.KeyOnly)
-	require.True(t, users.CheckPwd("target-new-password", recovered.Password))
+	require.False(t, recovered.HasSecurityKeys)
+	require.True(t, users.CheckPwd("target-retired-password", recovered.Password))
 }
