@@ -35,7 +35,9 @@ async function request(path: string, payload?: object, token = "") {
   return res;
 }
 
-export async function list(userId: number): Promise<{ keys: SecurityKey[] }> {
+export async function list(
+  userId: number
+): Promise<{ keys: SecurityKey[]; passwordFallback: boolean }> {
   return (
     await request(`/users/${userId}`, undefined, await getCurrentToken())
   ).json();

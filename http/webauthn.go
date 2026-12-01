@@ -404,7 +404,10 @@ func (a *securityKeyAuth) list(w http.ResponseWriter, r *http.Request, d *data) 
 	for _, key := range state.Keys {
 		result = append(result, keySummary{base64.RawURLEncoding.EncodeToString(key.Credential.ID), key.Label, key.CreatedAt})
 	}
-	return renderJSON(w, r, map[string][]keySummary{"keys": result})
+	return renderJSON(w, r, struct {
+		Keys             []keySummary `json:"keys"`
+		PasswordFallback bool         `json:"passwordFallback"`
+	}{result, state.PasswordFallback})
 }
 
 func (a *securityKeyAuth) remove(w http.ResponseWriter, r *http.Request, d *data) (int, error) {

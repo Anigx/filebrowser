@@ -1,5 +1,5 @@
 <template>
-  <section class="card">
+  <section class="card" id="security-keys">
     <div class="card-title">
       <h2>{{ t("securityKeys.title") }}</h2>
     </div>
@@ -9,6 +9,15 @@
       <template v-else-if="loaded">
         <p v-if="keys.length === 0">{{ t("securityKeys.empty") }}</p>
         <p v-else>{{ t("securityKeys.active") }}</p>
+        <p v-if="keys.length">
+          {{
+            t(
+              passwordFallback
+                ? "securityKeys.fallbackActive"
+                : "securityKeys.fallbackMissing"
+            )
+          }}
+        </p>
         <ul v-if="keys.length">
           <li v-for="key in keys" :key="key.id">
             {{ key.label }}
@@ -73,6 +82,43 @@
           </button>
         </form>
 
+        <form v-if="canSetFallback" @submit.prevent="saveFallback">
+          <h3>{{ t("securityKeys.fallbackPassword") }}</h3>
+          <p>{{ t("securityKeys.fallbackPasswordHint") }}</p>
+          <p>{{ t("securityKeys.confirmFallback") }}</p>
+          <label>
+            {{ t("settings.newPassword") }}
+            <input
+              v-model="fallbackPassword"
+              class="input input--block"
+              type="password"
+              autocomplete="new-password"
+              required
+              :disabled="pending"
+            />
+          </label>
+          <label>
+            {{ t("settings.newPasswordConfirm") }}
+            <input
+              v-model="fallbackConfirm"
+              class="input input--block"
+              type="password"
+              autocomplete="new-password"
+              required
+              :disabled="pending"
+            />
+          </label>
+          <button class="button button--flat" type="submit" :disabled="pending">
+            {{
+              t(
+                passwordFallback
+                  ? "securityKeys.changeFallbackPassword"
+                  : "securityKeys.setFallbackPassword"
+              )
+            }}
+          </button>
+        </form>
+
         <button
           v-if="keys.length && (!isSelf || !lockPassword) && !selection"
           class="button button--flat button--red"
@@ -87,12 +133,14 @@
             {{
               t(
                 selection === "reset"
-                  ? "securityKeys.requireNewPassword"
+                  ? passwordFallback
+                    ? "securityKeys.confirmRemoveAll"
+                    : "securityKeys.requireNewPassword"
                   : "securityKeys.confirmRemove"
               )
             }}
           </p>
-          <label v-if="!authStore.user?.keyOnly">
+          <label v-if="!authStore.user?.hasSecurityKeys">
             {{ t("settings.currentPassword") }}
             <input
               v-model="currentPassword"
@@ -103,7 +151,7 @@
               :disabled="pending"
             />
           </label>
-          <template v-if="selection === 'reset'">
+          <template v-if="selection === 'reset' && !passwordFallback">
             <label>
               {{ t("settings.newPassword") }}
               <input
@@ -135,7 +183,9 @@
             {{
               t(
                 selection === "reset"
-                  ? "securityKeys.confirmReset"
+                  ? passwordFallback
+                    ? "securityKeys.removeAll"
+                    : "securityKeys.confirmReset"
                   : "securityKeys.remove"
               )
             }}
@@ -176,8 +226,18 @@ const emit = defineEmits<{ active: [boolean] }>();
 const { t } = useI18n();
 const authStore = useAuthStore();
 const canUseKey = supportsSecurityKeys();
-const canConfirm = computed(() => !authStore.user?.keyOnly || canUseKey);
+const canConfirm = computed(
+  () => !authStore.user?.hasSecurityKeys || canUseKey
+);
 const keys = ref<SecurityKey[]>([]);
+const passwordFallback = ref(false);
+const canSetFallback = computed(
+  () =>
+    keys.value.length > 0 &&
+    canUseKey &&
+    authStore.user?.hasSecurityKeys &&
+    (!props.isSelf || !props.lockPassword)
+);
 const pending = ref(false);
 const loading = ref(true);
 const loaded = ref(false);
@@ -188,6 +248,8 @@ const selection = ref("");
 const currentPassword = ref("");
 const newPassword = ref("");
 const confirmPassword = ref("");
+const fallbackPassword = ref("");
+const fallbackConfirm = ref("");
 
 function showError(err: unknown) {
   error.value = t(
@@ -198,7 +260,9 @@ function showError(err: unknown) {
 }
 
 async function refresh() {
-  keys.value = (await api.list(props.userId)).keys;
+  const status = await api.list(props.userId);
+  keys.value = status.keys;
+  passwordFallback.value = status.passwordFallback;
   emit("active", keys.value.length > 0);
   loaded.value = true;
 }
@@ -242,14 +306,15 @@ async function add() {
 async function remove() {
   error.value = "";
   const reset = selection.value === "reset";
-  if (reset && newPassword.value !== confirmPassword.value) {
+  const needsPassword = reset && !passwordFallback.value;
+  if (needsPassword && newPassword.value !== confirmPassword.value) {
     error.value = t("login.passwordsDontMatch");
     return;
   }
   pending.value = true;
   try {
     const keyID = reset ? undefined : selection.value;
-    const proof = authStore.user?.keyOnly
+    const proof = authStore.user?.hasSecurityKeys
       ? await api.verify(
           reset ? "reset-keys" : "remove-key",
           props.userId,
@@ -260,7 +325,7 @@ async function remove() {
       keyID,
       proof,
       currentPassword: proof ? undefined : currentPassword.value,
-      newPassword: reset ? newPassword.value : undefined,
+      newPassword: needsPassword ? newPassword.value : undefined,
     });
     select("");
     if (props.isSelf) await logout();
@@ -269,6 +334,26 @@ async function remove() {
     showError(err);
     currentPassword.value = newPassword.value = confirmPassword.value = "";
   } finally {
+    pending.value = false;
+  }
+}
+
+async function saveFallback() {
+  error.value = "";
+  if (fallbackPassword.value !== fallbackConfirm.value) {
+    error.value = t("login.passwordsDontMatch");
+    return;
+  }
+  pending.value = true;
+  try {
+    const proof = await api.verify("set-fallback-password", props.userId);
+    await api.setFallbackPassword(props.userId, fallbackPassword.value, proof);
+    if (props.isSelf) await logout();
+    else await refresh();
+  } catch (err) {
+    showError(err);
+  } finally {
+    fallbackPassword.value = fallbackConfirm.value = "";
     pending.value = false;
   }
 }

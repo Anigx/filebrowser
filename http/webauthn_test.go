@@ -337,6 +337,15 @@ func TestWebAuthnCredentialManagement(t *testing.T) {
 	}
 	require.Equal(t, http.StatusForbidden, call(`{"newPassword":"target-new-password"}`))
 	require.Equal(t, http.StatusBadRequest, call(`{"keyID":"a2V5","currentPassword":"admin-current-password"}`))
+
+	r := httptest.NewRequest(http.MethodPut, "/api/users/2", strings.NewReader(
+		`{"what":"user","which":["password"],"data":{"id":2,"password":"target-new-password"},"current_password":"admin-current-password"}`))
+	r.Header.Set("X-Auth", login.Body.String())
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	require.Equal(t, http.StatusForbidden, w.Code)
+
 	require.Equal(t, http.StatusNoContent, call(`{"currentPassword":"admin-current-password"}`))
 	recovered, err := st.Users.Get("", false, target.ID)
 	require.NoError(t, err)

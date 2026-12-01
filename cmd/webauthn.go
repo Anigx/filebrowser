@@ -108,7 +108,7 @@ func guardUserImport(st *store, list []*users.User, replace, overwrite bool) err
 			case errors.Is(err, fberrors.ErrNotExist):
 			case err != nil:
 				return err
-			case u.KeyOnly:
+			case u.HasSecurityKeys:
 				return users.ErrKeyOnlyAccount
 			}
 		}

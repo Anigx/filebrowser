@@ -262,6 +262,9 @@ var userPutHandler = withSelfOrAdmin(func(w http.ResponseWriter, r *http.Request
 			if targetUser.KeyOnly {
 				return http.StatusConflict, users.ErrKeyOnlyAccount
 			}
+			if targetUser.HasSecurityKeys && !d.user.HasSecurityKeys {
+				return http.StatusForbidden, nil
+			}
 			req.Data.Password, err = users.ValidateAndHashPwd(req.Data.Password, d.settings.MinimumPasswordLength)
 			if err != nil {
 				return http.StatusBadRequest, err
@@ -280,6 +283,9 @@ var userPutHandler = withSelfOrAdmin(func(w http.ResponseWriter, r *http.Request
 		if v == "Password" {
 			if targetUser.KeyOnly {
 				return http.StatusConflict, users.ErrKeyOnlyAccount
+			}
+			if targetUser.HasSecurityKeys && !d.user.HasSecurityKeys {
+				return http.StatusForbidden, nil
 			}
 			if !d.user.Perm.Admin && d.user.LockPassword {
 				return http.StatusForbidden, nil

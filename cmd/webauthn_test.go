@@ -25,7 +25,7 @@ func enrolledTestUser(t *testing.T) (*store, *users.User) {
 	t.Cleanup(func() { _ = db.Close() })
 	st, err := bolt.NewStorage(db)
 	require.NoError(t, err)
-	hash, err := users.HashPwd("distinct retired password")
+	hash, err := users.HashPwd("distinct fallback password")
 	require.NoError(t, err)
 	u := &users.User{Username: "test-account", Password: hash, LockPassword: true}
 	require.NoError(t, st.Users.Save(u))
@@ -57,11 +57,16 @@ func TestWebAuthnConfigWithEnrolledUsers(t *testing.T) {
 func TestRecoverPassword(t *testing.T) {
 	st, u := enrolledTestUser(t)
 	require.Error(t, recoverKeyAccount(st, u.ID, "", 8))
-	require.Error(t, recoverKeyAccount(st, u.ID, "distinct retired password", 8))
+	enrolled, err := st.Users.Get("", false, u.ID)
+	require.NoError(t, err)
+	require.True(t, enrolled.HasSecurityKeys)
+	require.False(t, enrolled.KeyOnly)
+	require.Error(t, recoverKeyAccount(st, u.ID, "distinct fallback password", 8))
 	require.NoError(t, recoverKeyAccount(st, u.ID, "unique replacement password", 8))
 	got, err := st.Users.Get("", false, u.ID)
 	require.NoError(t, err)
 	require.False(t, got.KeyOnly)
+	require.False(t, got.HasSecurityKeys)
 	require.True(t, got.LockPassword)
 	require.True(t, users.CheckPwd("unique replacement password", got.Password))
 	state, err := st.SecurityKeys.Get(u.ID)
@@ -69,6 +74,7 @@ func TestRecoverPassword(t *testing.T) {
 	require.EqualValues(t, 2, state.Epoch)
 	require.Empty(t, state.Keys)
 	require.Empty(t, state.RetiredHash)
+	require.False(t, state.PasswordFallback)
 }
 
 func TestKeyUserImportExportGuards(t *testing.T) {

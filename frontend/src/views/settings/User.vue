@@ -134,7 +134,7 @@ const fetchData = async () => {
         : route.params.id;
       user.value = { ...(await api.get(parseInt(id))) };
       if (user.value.id === authStore.user?.id)
-        keyStateChanged(authStore.user?.keyOnly === true);
+        keyStateChanged(authStore.user?.hasSecurityKeys === true);
     }
   } catch (err) {
     if (err instanceof Error) {
@@ -146,7 +146,7 @@ const fetchData = async () => {
 };
 
 const deletePrompt = () => {
-  if (authStore.user?.keyOnly) {
+  if (authStore.user?.hasSecurityKeys) {
     layoutStore.showHover({
       prompt: "deleteUser",
       confirm: () => deleteUser(""),
@@ -175,7 +175,7 @@ const deleteUser = async (currentPassword: string) => {
     return false;
   }
   try {
-    const proof = authStore.user?.keyOnly
+    const proof = authStore.user?.hasSecurityKeys
       ? await keys.verify("delete-user", user.value.id)
       : undefined;
     await api.remove(user.value.id, currentPassword, proof);
@@ -198,7 +198,7 @@ const deleteUser = async (currentPassword: string) => {
 
 const save = (event: Event) => {
   event.preventDefault();
-  if (authStore.user?.keyOnly) {
+  if (authStore.user?.hasSecurityKeys) {
     void send("");
     return;
   }
@@ -230,14 +230,14 @@ const send = async (currentPassword: string) => {
         ...user.value,
       };
 
-      const proof = authStore.user?.keyOnly
+      const proof = authStore.user?.hasSecurityKeys
         ? await keys.verify("create-user", 0)
         : undefined;
       const loc = await api.create(newUser, currentPassword, proof);
       router.push({ path: loc || "/settings/users" });
       $showSuccess(t("settings.userCreated"));
     } else {
-      const proof = authStore.user?.keyOnly
+      const proof = authStore.user?.hasSecurityKeys
         ? await keys.verify("update-user", user.value.id)
         : undefined;
       await api.update(user.value, ["all"], currentPassword, proof);
