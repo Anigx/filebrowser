@@ -157,7 +157,7 @@ func (a *securityKeyAuth) loginStart(w http.ResponseWriter, r *http.Request, d *
 	if err != nil || state.Epoch != account.SessionVersion || len(state.Keys) == 0 {
 		return http.StatusForbidden, nil
 	}
-	c := keyChallenge{purpose: "login", actorID: account.ID, actorEpoch: state.Epoch}
+	c := keyChallenge{purpose: "login", actorID: account.ID, actorEpoch: state.Epoch, peer: peerIP(r.RemoteAddr)}
 	return a.beginAssertion(w, r, c, webAuthnUser{account.Username, state})
 }
 

@@ -3,6 +3,7 @@ package fbhttp
 import (
 	"crypto/sha256"
 	"errors"
+	"hash/maphash"
 	"net"
 	"strings"
 	"sync"
@@ -15,6 +16,8 @@ const (
 	keyChallengeLimit   = 1024
 	keyProofTimeout     = time.Minute
 	loginChallengeLimit = 8
+	loginPeerLimit      = 2
+	peerOverflowBuckets = 64
 )
 
 type keyChallenge struct {
@@ -22,6 +25,7 @@ type keyChallenge struct {
 	actorID, targetID                        uint
 	actorEpoch, targetEpoch                  uint64
 	handle                                   []byte
+	peer                                     string
 	session                                  webauthn.SessionData
 	expires                                  time.Time
 }
@@ -34,7 +38,7 @@ type keyAttempt struct {
 type keyChallengeCache struct {
 	mu             sync.Mutex
 	entries        map[string]keyChallenge
-	attempts       map[string]keyAttempt
+	attempts       keyPeerAttempts
 	lookupAttempts keyLoginAttempts
 	loginAttempts  keyLoginAttempts
 	now            func() time.Time
@@ -42,7 +46,7 @@ type keyChallengeCache struct {
 
 func newKeyChallengeCache() *keyChallengeCache {
 	return &keyChallengeCache{
-		entries: make(map[string]keyChallenge), attempts: make(map[string]keyAttempt), now: time.Now,
+		entries: make(map[string]keyChallenge), attempts: newKeyPeerAttempts(), now: time.Now,
 		lookupAttempts: newKeyLoginAttempts(), loginAttempts: newKeyLoginAttempts(),
 	}
 }
@@ -56,13 +60,27 @@ func (c *keyChallengeCache) put(state keyChallenge, ttl time.Duration) (string, 
 	defer c.mu.Unlock()
 	now := c.now()
 	if state.purpose == "login" || len(c.entries) >= keyChallengeLimit {
-		open := 0
+		open, fromPeer := 0, 0
+		var oldestID string
+		var oldestExpiry time.Time
 		for id, entry := range c.entries {
 			if !now.Before(entry.expires) {
 				delete(c.entries, id)
 			} else if entry.purpose == "login" && entry.actorID == state.actorID {
 				open++
+				if entry.peer == state.peer {
+					fromPeer++
+					if oldestID == "" || entry.expires.Before(oldestExpiry) {
+						oldestID, oldestExpiry = id, entry.expires
+					}
+				}
 			}
+		}
+		// Retrying from the same peer only replaces that peer's own challenge.
+		// A single peer must leave slots available to other peers of the account.
+		if state.purpose == "login" && fromPeer >= loginPeerLimit {
+			delete(c.entries, oldestID)
+			open--
 		}
 		if len(c.entries) >= keyChallengeLimit || state.purpose == "login" && open >= loginChallengeLimit {
 			return "", errKeyChallengeCapacity
@@ -96,8 +114,7 @@ func (c *keyChallengeCache) take(id string, match func(keyChallenge) bool) (keyC
 func (c *keyChallengeCache) allowAnonymous(peer string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	allowed, _ := allowKeyAttempt(c.attempts, peerIP(peer), c.now(), 60)
-	return allowed
+	return c.attempts.allow(peerIP(peer), c.now(), 60)
 }
 
 func peerIP(peer string) string {
@@ -109,33 +126,56 @@ func peerIP(peer string) string {
 }
 
 type keyLoginAttempts struct {
-	peers map[string]keyAttempt
+	peers keyPeerAttempts
 	names map[string]keyAttempt
 }
 
 func newKeyLoginAttempts() keyLoginAttempts {
-	return keyLoginAttempts{peers: make(map[string]keyAttempt), names: make(map[string]keyAttempt)}
+	return keyLoginAttempts{peers: newKeyPeerAttempts(), names: make(map[string]keyAttempt)}
+}
+
+type keyPeerAttempts struct {
+	entries  map[string]keyAttempt
+	overflow [peerOverflowBuckets]keyAttempt
+	seed     maphash.Seed
+}
+
+func newKeyPeerAttempts() keyPeerAttempts {
+	return keyPeerAttempts{entries: make(map[string]keyAttempt), seed: maphash.MakeSeed()}
+}
+
+func (p *keyPeerAttempts) allow(peer string, now time.Time, limit int) bool {
+	allowed, full := allowKeyAttempt(p.entries, peer, now, limit)
+	if !full {
+		return allowed
+	}
+	// Bounded shared budgets leave capacity for untracked peers even when all
+	// tracked slots are active. A new peer always maps to the same bucket.
+	bucket := maphash.String(p.seed, peer) % peerOverflowBuckets
+	return p.overflow[bucket].allow(now, limit/5)
 }
 
 func (c *keyChallengeCache) allowLookup(peer, username string) bool {
-	return c.allowLoginAttempt(c.lookupAttempts, peer, username)
+	return c.allowLoginAttempt(&c.lookupAttempts, peer, username)
 }
 
 func (c *keyChallengeCache) allowLogin(peer, username string) bool {
-	return c.allowLoginAttempt(c.loginAttempts, peer, username)
+	return c.allowLoginAttempt(&c.loginAttempts, peer, username)
 }
 
-func (c *keyChallengeCache) allowLoginAttempt(attempts keyLoginAttempts, peer, username string) bool {
+func (c *keyChallengeCache) allowLoginAttempt(attempts *keyLoginAttempts, peer, username string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
-	if allowed, _ := allowKeyAttempt(attempts.peers, peerIP(peer), now, 10); !allowed {
+	if !attempts.peers.allow(peerIP(peer), now, 10) {
 		return false
 	}
-	username = strings.ToLower(strings.TrimSpace(username))
+	// Empty raw input denotes no username. A supplied whitespace-only name
+	// still has a budget, without changing how the name is looked up.
 	if username == "" {
 		return true
 	}
+	username = strings.ToLower(strings.TrimSpace(username))
 	name := sha256.Sum256([]byte(username))
 	allowed, full := allowKeyAttempt(attempts.names, string(name[:]), now, 20)
 	return allowed || full
@@ -143,23 +183,30 @@ func (c *keyChallengeCache) allowLoginAttempt(attempts keyLoginAttempts, peer, u
 
 func allowKeyAttempt(attempts map[string]keyAttempt, name string, now time.Time, limit int) (allowed, full bool) {
 	attempt := attempts[name]
-	if !now.Before(attempt.expires) {
-		if len(attempts) >= keyChallengeLimit {
-			for key, value := range attempts {
-				if !now.Before(value.expires) {
-					delete(attempts, key)
-				}
-			}
-			if len(attempts) >= keyChallengeLimit {
-				return false, true
+	if !now.Before(attempt.expires) && len(attempts) >= keyChallengeLimit {
+		for key, value := range attempts {
+			if !now.Before(value.expires) {
+				delete(attempts, key)
 			}
 		}
-		attempt = keyAttempt{expires: now.Add(time.Minute)}
+		if len(attempts) >= keyChallengeLimit {
+			return false, true
+		}
 	}
-	if attempt.num >= limit {
+	if !attempt.allow(now, limit) {
 		return false, false
 	}
-	attempt.num++
 	attempts[name] = attempt
 	return true, false
+}
+
+func (a *keyAttempt) allow(now time.Time, limit int) bool {
+	if !now.Before(a.expires) {
+		*a = keyAttempt{expires: now.Add(time.Minute)}
+	}
+	if a.num >= limit {
+		return false
+	}
+	a.num++
+	return true
 }

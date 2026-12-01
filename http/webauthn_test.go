@@ -137,12 +137,22 @@ func TestWebAuthnLoginBudgets(t *testing.T) {
 	require.True(t, cache.allowLookup("another-peer", "another-user"))
 	require.Len(t, cache.lookupAttempts.names, keyChallengeLimit)
 
-	challenge := keyChallenge{purpose: "login", actorID: 1}
+	challenge := keyChallenge{purpose: "login", actorID: 1, peer: "peer"}
+	first, err := cache.put(challenge, time.Minute)
+	require.NoError(t, err)
+	now = now.Add(time.Second)
 	for range loginChallengeLimit {
 		_, err := cache.put(challenge, time.Minute)
 		require.NoError(t, err)
 	}
-	_, err := cache.put(challenge, time.Minute)
+	_, ok := cache.take(first, nil)
+	require.False(t, ok)
+	require.Len(t, cache.entries, loginPeerLimit)
+	for i := range loginChallengeLimit - loginPeerLimit {
+		_, err := cache.put(keyChallenge{purpose: "login", actorID: 1, peer: fmt.Sprintf("other-%d", i)}, time.Minute)
+		require.NoError(t, err)
+	}
+	_, err = cache.put(keyChallenge{purpose: "login", actorID: 1, peer: "extra-peer"}, time.Minute)
 	require.ErrorIs(t, err, errKeyChallengeCapacity)
 	_, err = cache.put(keyChallenge{purpose: "login", actorID: 2}, time.Minute)
 	require.NoError(t, err)
@@ -152,6 +162,52 @@ func TestWebAuthnLoginBudgets(t *testing.T) {
 	require.Len(t, cache.entries, 1)
 	require.True(t, cache.allowLookup("192.0.2.20:123", "alice"))
 	require.True(t, cache.allowLogin("192.0.2.20:123", "alice"))
+}
+
+func TestWebAuthnPeerRateLimitOverflow(t *testing.T) {
+	cache := newKeyChallengeCache()
+	now := time.Now()
+	cache.now = func() time.Time { return now }
+	for _, tt := range []struct {
+		name  string
+		rate  *keyPeerAttempts
+		allow func(string) bool
+		limit int
+	}{
+		{"lookup", &cache.lookupAttempts.peers, func(peer string) bool { return cache.allowLookup(peer, "") }, 10},
+		{"password", &cache.loginAttempts.peers, func(peer string) bool { return cache.allowLogin(peer, "") }, 10},
+		{"ceremony", &cache.attempts, cache.allowAnonymous, 60},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for i := range keyChallengeLimit {
+				require.True(t, tt.allow(fmt.Sprintf("peer-%d", i)))
+			}
+			for range tt.limit / 5 {
+				require.True(t, tt.allow("new-peer"))
+			}
+			require.False(t, tt.allow("new-peer"))
+			require.Len(t, tt.rate.entries, keyChallengeLimit)
+			for range tt.limit - 1 {
+				require.True(t, tt.allow("peer-0"))
+			}
+			require.False(t, tt.allow("peer-0"))
+			now = now.Add(time.Minute)
+			require.True(t, tt.allow("new-peer"))
+			require.Len(t, tt.rate.entries, 1)
+		})
+	}
+}
+
+func TestWebAuthnWhitespaceUsernameBudget(t *testing.T) {
+	cache := newKeyChallengeCache()
+	for _, allow := range []func(string, string) bool{cache.allowLookup, cache.allowLogin} {
+		for i := range 20 {
+			require.True(t, allow(fmt.Sprintf("peer-%d", i), " \t"))
+		}
+		require.False(t, allow("new-peer", "  "))
+		require.True(t, allow("new-peer", ""))
+		require.True(t, allow("new-peer", "alice"))
+	}
 }
 
 func TestWebAuthnSetFallbackPassword(t *testing.T) {
@@ -278,25 +334,30 @@ func TestWebAuthnLoginAuthorization(t *testing.T) {
 	require.True(t, account.HasSecurityKeys)
 	handler, err := NewHandler(nil, nil, nil, st, &settings.Server{Root: t.TempDir()}, fstest.MapFS{})
 	require.NoError(t, err)
-	call := func(path, origin string, payload any) *httptest.ResponseRecorder {
+	call := func(path, origin, peer string, payload any) *httptest.ResponseRecorder {
 		body, err := json.Marshal(payload)
 		require.NoError(t, err)
 		r := httptest.NewRequest(http.MethodPost, "http://localhost:8000/api/webauthn/login/"+path, bytes.NewReader(body))
+		r.RemoteAddr = peer
 		r.Header.Set("Origin", origin)
 		r.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
 		return w
 	}
-	require.Equal(t, http.StatusForbidden, call("start", "https://other.example", map[string]string{"username": "session-user"}).Code)
-	start := call("start", "http://localhost:8000", map[string]string{"username": "session-user"})
+	payload := map[string]string{"username": "session-user"}
+	require.Equal(t, http.StatusForbidden, call("start", "https://other.example", "192.0.2.1:123", payload).Code)
+	for i := range loginChallengeLimit {
+		require.Equal(t, http.StatusOK, call("start", "http://localhost:8000", fmt.Sprintf("192.0.2.1:%d", 100+i), payload).Code)
+	}
+	start := call("start", "http://localhost:8000", "192.0.2.2:123", payload)
 	require.Equal(t, http.StatusOK, start.Code)
 	require.Equal(t, "no-store", start.Header().Get("Cache-Control"))
 	var ceremony struct{ ID string }
 	require.NoError(t, json.Unmarshal(start.Body.Bytes(), &ceremony))
 	finish := map[string]any{"id": ceremony.ID, "credential": map[string]string{"type": "public-key"}}
-	require.Equal(t, http.StatusForbidden, call("finish", "http://localhost:8000", finish).Code)
-	require.Equal(t, http.StatusForbidden, call("finish", "http://localhost:8000", finish).Code)
+	require.Equal(t, http.StatusForbidden, call("finish", "http://localhost:8000", "192.0.2.2:456", finish).Code)
+	require.Equal(t, http.StatusForbidden, call("finish", "http://localhost:8000", "192.0.2.2:456", finish).Code)
 }
 
 func TestWebAuthnCredentialManagement(t *testing.T) {
