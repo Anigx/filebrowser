@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## 2.66.1 (2026-12-01)
+
+### Bug Fixes
+
+* fix the backend lint failure (gocritic mapKey) in the CSV formula test by expressing its cases as a slice of structs; all assertions are unchanged and there is no behavior change
+
+This release supersedes v2.66.0, whose tag CI failed in the Lint Backend job and therefore did not publish a Docker image.
+
 ## 2.66.0 (2026-12-01)
 
 ### Features

@@ -155,21 +155,24 @@ func TestAuditExportCSVStreamsFilteredEntries(t *testing.T) {
 }
 
 func TestNeutralizeCSVFormula(t *testing.T) {
-	cases := map[string]string{
-		"":                     "",
-		"plain":                "plain",
-		"=1+1":                 "'=1+1",
-		"+cmd":                 "'+cmd",
-		"-cmd":                 "'-cmd",
-		"@SUM(1+1)":            "'@SUM(1+1)",
-		"\tcmd":                "'\tcmd",
-		"\rcmd":                "'\rcmd",
-		" =space-not-prefix":   " =space-not-prefix",
-		"file,with,commas.txt": "file,with,commas.txt",
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"plain", "plain"},
+		{"=1+1", "'=1+1"},
+		{"+cmd", "'+cmd"},
+		{"-cmd", "'-cmd"},
+		{"@SUM(1+1)", "'@SUM(1+1)"},
+		{"\tcmd", "'\tcmd"},
+		{"\rcmd", "'\rcmd"},
+		{" =space-not-prefix", " =space-not-prefix"},
+		{"file,with,commas.txt", "file,with,commas.txt"},
 	}
-	for input, want := range cases {
-		if got := neutralizeCSVFormula(input); got != want {
-			t.Fatalf("neutralizeCSVFormula(%q) = %q, want %q", input, got, want)
+	for _, tc := range cases {
+		if got := neutralizeCSVFormula(tc.in); got != tc.want {
+			t.Fatalf("neutralizeCSVFormula(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }
