@@ -2,9 +2,21 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
-## Unreleased
+## 2.66.0 (2026-12-01)
 
-- On WebAuthn instances, sign-in now starts with the username and offers the registered security key first. New enrollments retain their password as a fallback; legacy key-only accounts can set a new fallback after key confirmation.
+### Features
+
+* add an admin-only activity log for security-relevant events with search, paging and action, user and date filters, recording time, user, action, path, size, client IP, User-Agent, HTTP method and status and share id
+* add an unread activity badge to the sidebar, polled every minute and cleared when the activity log is opened
+* add CSV export of the filtered activity log
+
+The log keeps the newest 50,000 entries in the Bolt database and prunes older ones automatically.
+
+## 2.65.0 (2026-12-01)
+
+### Features
+
+* On WebAuthn instances, sign-in now starts with the username and offers the registered security key first. New enrollments retain their password as a fallback; legacy key-only accounts can set a new fallback after key confirmation.
 
 ## [2.63.23](https://github.com/filebrowser/filebrowser/compare/v2.63.22...v2.63.23) (2026-07-27)
 ## [2.63.22](https://github.com/filebrowser/filebrowser/compare/v2.63.21...v2.63.22) (2026-07-27)
