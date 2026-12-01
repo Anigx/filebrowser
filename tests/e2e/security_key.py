@@ -127,6 +127,41 @@ def key_proof(page, token, action, target):
     """, {"token": token, "action": action, "targetID": target})
 
 
+def check_settings_proof_timeouts(admin, form, signup):
+    admin.clock.install()
+    requests = []
+    def record(request):
+        if "/api/webauthn/verify/start" in request.url or (
+                request.method == "PUT" and request.url.endswith("/api/settings")):
+            requests.append(request)
+
+    admin.on("request", record)
+    submit = form.get_by_role("button", name="Update", exact=True)
+    try:
+        for phase in ("start", "finish"):
+            requests.clear()
+            held = []
+            pattern = f"**/api/webauthn/verify/{phase}"
+            admin.route(pattern, lambda route: held.append(route))
+            with admin.expect_request(pattern):
+                submit.click()
+            expect(submit).to_be_disabled()
+            # Dispatch another form submission directly to exercise the handler
+            # guard as well as the disabled buttons.
+            form.dispatch_event("submit", {"cancelable": True, "bubbles": True})
+            admin.clock.fast_forward(8_500)
+            expect(admin.get_by_text("Security-key request timed out", exact=True).last).to_be_visible()
+            expect(submit).to_be_enabled()
+            expect(signup).to_be_checked()
+            assert len(held) == 1
+            held.pop().fulfill(json={"id": "late", "publicKey": {}, "proof": "late-proof"})
+            admin.unroute(pattern)
+            assert len(requests) == 1
+            assert requests[0].url.endswith("/verify/start")
+    finally:
+        admin.remove_listener("request", record)
+
+
 def check_admin_proofs(admin, base, admin_password, operator_password, new_password):
     """Issue real assertions, then test each protection through the public router."""
     token = password_token(admin, base, "fixture-admin", admin_password)
@@ -155,6 +190,8 @@ def check_admin_proofs(admin, base, admin_password, operator_password, new_passw
     # The fallback JWT can read settings, but only the UI's real key ceremony
     # authorizes saving even a whole-object settings form.
     signup.check()
+    check_settings_proof_timeouts(admin, form, signup)
+    assert not admin.request.get(base + "/api/settings", headers={"X-Auth": token}).json()["signup"]
     with admin.expect_response(lambda res: res.url == base + "/api/settings" and res.request.method == "PUT") as saved:
         form.get_by_role("button", name="Update", exact=True).click()
     assert saved.value.status == 200
@@ -214,6 +251,29 @@ def check_hanging_requests(browser, base, password):
             page.wait_for_url("**/files/**")
         finally:
             page.close()
+
+
+def check_late_login_token(user, base, password):
+    user.clock.install()
+    pattern = "**/api/webauthn/login/finish"
+    held = []
+    user.route(pattern, lambda route: held.append((route, route.fetch())))
+    begin_login(user, base, "fixture-user")
+    with user.expect_request(pattern):
+        continue_login(user)
+    user.clock.fast_forward(8_500)
+    expect(user.get_by_role("alert")).to_contain_text("Could not sign in with a security key")
+    assert len(held) == 1
+    route, response = held.pop()
+    assert response.ok
+    route.fulfill(response=response)
+    user.unroute(pattern)
+    expect(user.get_by_role("button", name="Try again")).to_be_enabled()
+    assert not user.evaluate("localStorage.getItem('jwt')")
+    user.get_by_role("button", name="Use password").click()
+    submit_password(user, password)
+    user.wait_for_url("**/files/**")
+    user.evaluate("localStorage.removeItem('jwt')")
 
 
 def occupy_login_slots(port, prefix, username):
@@ -396,6 +456,7 @@ def run():
                     expect(lookup_failed.get_by_role("button", name="Use password")).to_be_enabled()
                     lookup_failed.close()
                     check_hanging_requests(browser, base, user_password)
+                    check_late_login_token(user, base, user_password)
 
                     begin_login(user, base, "fixture-user", "?redirect=/files/redirect/&logout-reason=inactivity")
                     expect(user.get_by_text("You have been logged out due to inactivity.")).to_be_visible()

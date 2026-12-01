@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { parseToken } from "@/utils/auth";
+import { getCurrentToken, parseToken } from "@/utils/auth";
 import { getSecurityAssertion } from "@/utils/webauthn";
 import * as keys from "../securityKeys";
 
@@ -15,7 +15,7 @@ vi.mock("@/utils/webauthn", () => ({
 
 afterEach(() => {
   vi.useRealTimers();
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -30,12 +30,62 @@ describe("security-key sign-in API", () => {
     vi.stubGlobal("fetch", fetch);
     const result = start();
     const rejected = expect(result).rejects.toMatchObject({ status: 0 });
-    await vi.advanceTimersByTimeAsync(keys.loginRequestTimeout);
+    await vi.advanceTimersByTimeAsync(keys.securityKeyRequestTimeout);
     await rejected;
     expect(fetch.mock.calls[0][1].signal.aborted).toBe(true);
     late.resolve(Response.json({ method: "securityKey" }));
     await rejected;
   });
+
+  it("does not store a token whose body arrives after the finish deadline", async () => {
+    vi.useFakeTimers();
+    const body = Promise.withResolvers<string>();
+    const text = vi.fn(() => body.promise);
+    const fetch = vi.fn().mockResolvedValue({ ok: true, text });
+    vi.stubGlobal("fetch", fetch);
+    const result = keys.finishLogin("ceremony", {});
+    const rejected = expect(result).rejects.toMatchObject({ status: 0 });
+    await vi.advanceTimersByTimeAsync(keys.securityKeyRequestTimeout);
+    await rejected;
+    expect(text).toHaveBeenCalledOnce();
+    expect(fetch.mock.calls[0][1].signal.aborted).toBe(true);
+    body.resolve("late-jwt");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(parseToken).not.toHaveBeenCalled();
+  });
+
+  it.each(["start", "finish"])(
+    "bounds verification %s, including its body",
+    async (phase) => {
+      vi.useFakeTimers();
+      vi.mocked(getCurrentToken).mockResolvedValueOnce("admin-jwt");
+      const body = Promise.withResolvers<object>();
+      const json = vi.fn(() => body.promise);
+      const fetch = vi.fn();
+      if (phase === "finish") {
+        vi.mocked(getSecurityAssertion).mockResolvedValueOnce({
+          type: "public-key",
+        });
+        fetch.mockResolvedValueOnce(
+          Response.json({ id: "ceremony", publicKey: {} })
+        );
+      }
+      fetch.mockResolvedValueOnce({ ok: true, json });
+      vi.stubGlobal("fetch", fetch);
+      const result = keys.verify("update-settings", 0);
+      const rejected = expect(result).rejects.toMatchObject({ status: 0 });
+      await vi.advanceTimersByTimeAsync(keys.securityKeyRequestTimeout);
+      await rejected;
+      const [url, options] = fetch.mock.calls.at(-1)!;
+      expect(url).toBe(`/files/api/webauthn/verify/${phase}`);
+      expect(options.headers["X-Auth"]).toBe("admin-jwt");
+      expect(options.signal.aborted).toBe(true);
+      expect(json).toHaveBeenCalledOnce();
+      body.resolve({ id: "late", publicKey: {}, proof: "late-proof" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetch).toHaveBeenCalledTimes(phase === "finish" ? 2 : 1);
+    }
+  );
 
   it("looks up the method with only the username and preserves error status", async () => {
     const fetch = vi

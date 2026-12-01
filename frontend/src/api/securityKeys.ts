@@ -41,32 +41,41 @@ async function request(
   return res;
 }
 
-export const loginRequestTimeout = 8_000;
+export const securityKeyRequestTimeout = 8_000;
 
-async function requestLoginOptions<T>(
+async function requestWithDeadline<T>(
   path: string,
-  payload: object
+  payload: object,
+  read: (response: Response) => Promise<T>,
+  token = ""
 ): Promise<T> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      reject(new StatusError("Security-key sign-in request timed out", 0));
+      reject(new StatusError("Security-key request timed out", 0));
       controller.abort();
-    }, loginRequestTimeout);
+    }, securityKeyRequestTimeout);
   });
   try {
     // Race the entire operation, including the body, so a response that
     // arrives after the deadline cannot advance the login flow.
     return await Promise.race([
-      request(path, payload, "", controller.signal).then((response) =>
-        response.json()
-      ),
+      request(path, payload, token, controller.signal).then(read),
       deadline,
     ]);
   } finally {
     clearTimeout(timer);
   }
+}
+
+function requestJSON<T>(path: string, payload: object, token = ""): Promise<T> {
+  return requestWithDeadline(
+    path,
+    payload,
+    (response) => response.json(),
+    token
+  );
 }
 
 export async function list(
@@ -80,7 +89,7 @@ export async function list(
 export async function method(
   username: string
 ): Promise<"securityKey" | "password"> {
-  const { method: result } = await requestLoginOptions<{ method: unknown }>(
+  const { method: result } = await requestJSON<{ method: unknown }>(
     "/login/method",
     { username }
   );
@@ -94,15 +103,19 @@ export async function startLogin(
   username: string,
   recaptcha: string
 ): Promise<Ceremony<PublicKeyCredentialRequestOptionsJSON>> {
-  return requestLoginOptions("/login/start", { username, recaptcha });
+  return requestJSON("/login/start", { username, recaptcha });
 }
 
 export async function finishLogin(
   id: string,
   credential: object
 ): Promise<void> {
-  const result = await request("/login/finish", { id, credential });
-  parseToken(await result.text());
+  const token = await requestWithDeadline(
+    "/login/finish",
+    { id, credential },
+    (response) => response.text()
+  );
+  parseToken(token);
 }
 
 export async function login(username: string, recaptcha: string) {
@@ -128,16 +141,16 @@ export async function verify(
   keyID?: string
 ): Promise<string> {
   const token = await getCurrentToken();
-  const response = await request(
-    "/verify/start",
-    { action, targetID, keyID },
+  const { id, publicKey } = await requestJSON<
+    Ceremony<PublicKeyCredentialRequestOptionsJSON>
+  >("/verify/start", { action, targetID, keyID }, token);
+  const credential = await getSecurityAssertion(publicKey);
+  const { proof } = await requestJSON<{ proof: string }>(
+    "/verify/finish",
+    { id, credential },
     token
   );
-  const { id, publicKey }: Ceremony<PublicKeyCredentialRequestOptionsJSON> =
-    await response.json();
-  const credential = await getSecurityAssertion(publicKey);
-  const finish = await request("/verify/finish", { id, credential }, token);
-  return (await finish.json()).proof;
+  return proof;
 }
 
 export async function enroll(

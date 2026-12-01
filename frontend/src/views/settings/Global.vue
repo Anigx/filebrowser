@@ -159,6 +159,7 @@
           <input
             class="button button--flat"
             type="submit"
+            :disabled="saving"
             :value="t('buttons.update')"
           />
         </div>
@@ -185,6 +186,7 @@
           <input
             class="button button--flat"
             type="submit"
+            :disabled="saving"
             :value="t('buttons.update')"
           />
         </div>
@@ -237,6 +239,7 @@
           <input
             class="button button--flat"
             type="submit"
+            :disabled="saving"
             :value="t('buttons.update')"
           />
         </div>
@@ -263,6 +266,7 @@ import { useI18n } from "vue-i18n";
 const error = ref<StatusError | null>(null);
 const originalSettings = ref<ISettings | null>(null);
 const settings = ref<ISettings | null>(null);
+const saving = ref(false);
 const debounceTimeout = ref<number | null>(null);
 const pendingChunkSize = ref<string | null>(null);
 
@@ -331,7 +335,7 @@ const capitalize = (name: string, where: string | RegExp = "_") => {
 };
 
 const save = async () => {
-  if (settings.value === null) return false;
+  if (settings.value === null || saving.value) return false;
   applyChunkSize();
   const newSettings: ISettings = {
     ...settings.value,
@@ -365,6 +369,7 @@ const save = async () => {
     .split(" ")
     .filter((s) => s !== "");
 
+  saving.value = true;
   try {
     const proof = authStore.user?.hasSecurityKeys
       ? await verify("update-settings", 0)
@@ -376,6 +381,8 @@ const save = async () => {
     $showSuccess(t("settings.settingsUpdated"));
   } catch (e: any) {
     $showError(e);
+  } finally {
+    saving.value = false;
   }
 
   return true;
