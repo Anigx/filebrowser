@@ -1,6 +1,12 @@
 name: Publish Docker package
 
 on:
+  release:
+    types: [published]
+  # CI publishes with GITHUB_TOKEN, which does not trigger release workflows.
+  workflow_run:
+    workflows: [Continuous Integration]
+    types: [completed]
   workflow_dispatch:
     inputs:
       release_tag:
@@ -20,7 +26,14 @@ env:
 
 jobs:
   verify:
-    if: github.repository == 'Anigx/filebrowser' && github.ref == 'refs/heads/master'
+    if: >-
+      github.repository == 'Anigx/filebrowser' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') ||
+       (github.event_name == 'release' && github.event.release.prerelease == false &&
+        github.ref == format('refs/tags/{0}', github.event.release.tag_name)) ||
+       (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        startsWith(github.event.workflow_run.head_branch, 'v')))
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -36,13 +49,18 @@ jobs:
       - name: Verify released source and acceptance
         id: release
         env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name || github.event.workflow_run.head_branch }}
+          CI_SHA: ${{ github.event.workflow_run.head_sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           sh docker/test-package-release.sh
           version=$(sh docker/package-release.sh validate-tag "$RELEASE_TAG")
           sha=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
+          if [[ -n "$CI_SHA" && "$CI_SHA" != "$sha" ]]; then
+            echo "CI source does not match the release tag." >&2
+            exit 1
+          fi
           run=$(sh docker/package-release.sh verify-ci "$RELEASE_TAG" "$sha")
           printf 'version=%s\nsha=%s\n' "$version" "$sha" >> "$GITHUB_OUTPUT"
           printf 'Source: `%s`; [CI evidence](https://github.com/Anigx/filebrowser/actions/runs/%s)\n' \
@@ -137,7 +155,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.repository_owner }}
           password: ${{ github.token }}
-      - name: Publish versioned AMD64 and ARM64 index
+      - name: Publish versioned AMD64 and ARM64 index and latest alias
         run: |
           set -euo pipefail
           version_ref="$IMAGE:$RELEASE_VERSION"
@@ -168,7 +186,16 @@ jobs:
           docker buildx imagetools inspect --raw "$version_ref" | verify_index
           digest=$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$version_ref" | jq -er '.digest')
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+
+          docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$amd" "$IMAGE@$arm"
+          latest_digest=$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$IMAGE:latest" | jq -er '.digest')
+          if [[ "$latest_digest" != "$digest" ]]; then
+            echo "Index digest mismatch: $IMAGE:latest is $latest_digest, expected $digest from $version_ref." >&2
+            exit 1
+          fi
+
           {
             printf 'Package: `%s`\n\nSource: `%s`\n\nIndex: `%s`\n\n' "$version_ref" "$SOURCE_SHA" "$digest"
+            printf 'Alias: `%s` (same index)\n\n' "$IMAGE:latest"
             printf 'Linux AMD64: `%s`\n\nLinux ARM64: `%s`\n' "$amd" "$arm"
           } >> "$GITHUB_STEP_SUMMARY"
