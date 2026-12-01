@@ -8,6 +8,8 @@ interface IUser {
   commands: string[];
   rules: IRule[];
   lockPassword: boolean;
+  hasSecurityKeys?: boolean;
+  /** Legacy account with keys and no usable fallback password. */
   keyOnly?: boolean;
   hideDotfiles: boolean;
   singleClick: boolean;

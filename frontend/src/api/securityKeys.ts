@@ -41,13 +41,49 @@ export async function list(userId: number): Promise<{ keys: SecurityKey[] }> {
   ).json();
 }
 
-export async function login(username: string, recaptcha: string) {
+export async function method(
+  username: string
+): Promise<"securityKey" | "password"> {
+  const { method: result } = await (
+    await request("/login/method", { username })
+  ).json();
+  if (result !== "securityKey" && result !== "password") {
+    throw new Error("Invalid sign-in method");
+  }
+  return result;
+}
+
+export async function startLogin(
+  username: string,
+  recaptcha: string
+): Promise<Ceremony<PublicKeyCredentialRequestOptionsJSON>> {
   const response = await request("/login/start", { username, recaptcha });
-  const { id, publicKey }: Ceremony<PublicKeyCredentialRequestOptionsJSON> =
-    await response.json();
-  const credential = await getSecurityAssertion(publicKey);
+  return response.json();
+}
+
+export async function finishLogin(
+  id: string,
+  credential: object
+): Promise<void> {
   const result = await request("/login/finish", { id, credential });
   parseToken(await result.text());
+}
+
+export async function login(username: string, recaptcha: string) {
+  const { id, publicKey } = await startLogin(username, recaptcha);
+  await finishLogin(id, await getSecurityAssertion(publicKey));
+}
+
+export async function setFallbackPassword(
+  userId: number,
+  newPassword: string,
+  proof: string
+) {
+  await request(
+    `/users/${userId}/fallback-password`,
+    { newPassword, proof },
+    await getCurrentToken()
+  );
 }
 
 export async function verify(
