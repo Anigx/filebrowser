@@ -36,7 +36,7 @@ For deployment:
 
 ## Documentation
 
-The fork supports [passwordless FIDO2 security-key sign-in](docs/authentication.md#passwordless-security-keys-webauthn),
+The fork supports [FIDO2 security-key-first sign-in with password fallback](docs/authentication.md#security-key-first-login-with-password-fallback),
 including compatible YubiKeys. It is opt-in and uses the built-in JSON auth mode.
 
 Documentation on how to install, configure, and build this project lives in [`docs`](docs) in this repository.

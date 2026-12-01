@@ -69,6 +69,20 @@ misleading.
 - For non-existent filesystem paths, rule evaluation is lexical by design: no
   target exists to resolve. Creation remains subject to the normal scope,
   permission, and parent-path checks.
+- `POST /api/webauthn/login/method` discloses whether the supplied username has
+  enrolled a key. Unknown names and accounts without keys return the same
+  response; no credential metadata is returned. The endpoint does not consume
+  CAPTCHA or allocate a challenge. Distributed peers can still discover
+  enrollment for known names.
+- Method lookup and password login each allow 10 requests/minute per peer IP
+  and 20/minute per normalized username on WebAuthn instances. The IP is the
+  direct peer, so clients behind a shared reverse proxy share its budget.
+  Monitor 429 rates. Login ceremonies retain their separate IP budget and
+  permit at most 8 outstanding challenges per account.
+- A leaked fallback password can sign in to a key-enrolled account. Bcrypt,
+  rate limits and optional CAPTCHA protect password sign-in; mutations by an
+  enrolled actor still require key confirmation. Legacy passwords are never
+  restored from retired hashes.
 - Every release must record source commit, immutable image ID, architecture, and
   the exact unit/browser/restore tests executed. A local image tag alone is not
   provenance.

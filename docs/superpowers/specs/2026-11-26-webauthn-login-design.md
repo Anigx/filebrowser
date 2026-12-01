@@ -1,5 +1,10 @@
 # Passwordless security-key login
 
+> Superseded in part by the [security-key-first login design](2026-12-01-security-key-first-login-design.md).
+> The sections below describe the historical key-only design, including its
+> no-fallback policy. Existing key-only accounts retain that policy until
+> their owner or an administrator explicitly sets a new fallback.
+
 ## Intent and scope
 
 Let users of the `Anigx/filebrowser` fork replace their File Browser password

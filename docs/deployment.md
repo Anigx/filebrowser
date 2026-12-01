@@ -75,13 +75,18 @@ tunnel. Do not enable command execution, unsafe symlink following, or trust
 arbitrary proxy headers. These protections are application defaults, not inert
 Compose environment variables.
 
-To enable passwordless security-key sign-in, follow the
-[WebAuthn setup](authentication.md#passwordless-security-keys-webauthn).
+To enable security-key-first sign-in with password fallback, follow the
+[WebAuthn setup](authentication.md#security-key-first-login-with-password-fallback).
 On v2.64.1 or newer, add `FB_WEBAUTHN_ORIGIN=https://files.example.com` to
 `.env` when using the supplied Compose file and recreate the service. If
 you use your own Compose file, set it under the service's `environment`.
 Use the origin seen by the browser at the HTTPS proxy, and keep the
 entire database in your backup so the registered public credentials are restored.
+Enrollments from older versions keep their key-only policy until a new
+fallback password is set after key confirmation. If both credentials are
+unavailable, use the user editor or stop the server and run
+`filebrowser --database /path/to/filebrowser.db users recover-password USERNAME`
+to replace the password and remove all registered keys.
 
 ### Custom health endpoints
 

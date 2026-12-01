@@ -26,10 +26,12 @@ filebrowser config set --recaptcha.host https://recaptcha.net
 
 Where `https://recaptcha.net` is any provider you want.
 
-### Passwordless security keys (WebAuthn)
+<a id="passwordless-security-keys-webauthn"></a>
 
-With JSON authentication, users can replace their password with a FIDO2 key,
-such as a compatible YubiKey. Configure the public browser origin, not the
+### Security-key-first login with password fallback
+
+With JSON authentication, users can sign in with a FIDO2 key, such as a
+compatible YubiKey. Configure the public browser origin, not the
 internal proxy address or a URL containing the application base path.
 
 On v2.64.1 or newer, set `FB_WEBAUTHN_ORIGIN=https://files.example.com` in
@@ -53,23 +55,39 @@ turn WebAuthn off, remove the startup setting and clear the stored origin
 with `filebrowser config set --webauthn.origin=` while stopped.
 
 In **Settings → Profile → Security keys**, confirm your current password and
-register a key. The old password stops working, and existing sessions are
-invalidated. Sign in with your username and **Sign in with a security key**.
-The browser requests user verification (such as a YubiKey PIN). You can
-register a spare key from the same page.
+register a key. The current password stays valid as a fallback, and existing
+sessions are invalidated. On the login page, enter your username and select
+**Continue**. The browser prompts for a registered key and user verification
+(such as a PIN). **Use password** opens the password form. Accounts without
+keys go directly to that form. You can register a spare key from the same
+settings page.
 
-To switch back to a password, confirm a registered key and set a new password.
-An administrator can remove another user's keys from the user editor after
-confirming the administrator's own login method. Removing the last key
-requires a new password; the old one cannot be reused. Convey the password
-privately. If no administrator can sign in, stop File Browser and run:
+An enrolled account accepts either credential for sign-in. Use a strong,
+unique fallback password; choose a long random one if you do not plan to
+use it. A fallback login does not authorize sensitive operations on your
+account. Adding/removing keys, changing the fallback and deleting the account
+still require a fresh key confirmation.
+
+Accounts enrolled before password fallback was introduced remain key-only.
+Their old passwords are not restored. Sign in with a key and use
+**Settings → Profile → Security keys → Set fallback password** to set a new
+one, or have an administrator with their own registered key set one from the
+user editor. Changing the fallback keeps the keys and signs out all sessions
+for that account.
+
+To switch back to a password, confirm a registered key and remove all keys.
+Only legacy accounts need to set a different password when removing the last
+key. An administrator can remove another user's keys after confirming their
+own login method; communicate any replacement password privately.
+If you are locked out, stop File Browser and run:
 
 ```sh
 filebrowser --database /path/to/filebrowser.db users recover-password USERNAME
 ```
 
-The command prompts without echoing the password and invalidates the account's
-keys and sessions. Use a [database backup](deployment.md#consistent-backup)
+The command prompts without echoing the password, replaces it, and invalidates
+the account's keys and sessions. There are no email resets or recovery codes.
+Use a [database backup](deployment.md#consistent-backup)
 to preserve enrollments: a user export cannot restore them. Do not open the
 database with an older binary after enabling this feature.
 

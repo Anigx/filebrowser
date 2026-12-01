@@ -1,6 +1,7 @@
 """Exercise a disposable File Browser with Chromium's virtual FIDO2 authenticator."""
 
 import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
 import secrets
@@ -8,10 +9,95 @@ import shutil
 import socket
 import subprocess
 import tempfile
+from threading import Thread
 import time
+from urllib.parse import parse_qs
 import urllib.request
 
 from playwright.sync_api import expect, sync_playwright
+
+
+AUTHENTICATOR = {
+    "protocol": "ctap2",
+    "transport": "usb",
+    "hasResidentKey": False,
+    "hasUserVerification": True,
+    "isUserVerified": True,
+    "automaticPresenceSimulation": True,
+}
+
+
+class FixtureCaptcha(BaseHTTPRequestHandler):
+    """Local, single-use verification with a deterministic browser interaction."""
+
+    def log_message(self, *_):
+        pass
+
+    def reply(self, content_type, payload):
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_GET(self):
+        assert self.path.startswith("/recaptcha/api.js?")
+        self.reply("text/javascript", b"""
+            let token = "";
+            window.grecaptcha = {
+                ready: (callback) => callback(),
+                render: (id) => {
+                    const button = document.createElement("button");
+                    button.type = "button";
+                    button.textContent = "Solve fixture CAPTCHA";
+                    button.onclick = () => { token = crypto.randomUUID(); };
+                    document.getElementById(id).appendChild(button);
+                    return 0;
+                },
+                getResponse: () => token,
+                reset: () => { token = ""; },
+            };
+        """)
+
+    def do_POST(self):
+        assert self.path == "/recaptcha/api/siteverify"
+        data = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        token = data.get("response", [""])[0]
+        success = bool(token) and token not in self.server.tokens
+        self.server.tokens.append(token)
+        self.reply("application/json", json.dumps({"success": success}).encode())
+
+
+def install_key(page):
+    cdp = page.context.new_cdp_session(page)
+    cdp.send("WebAuthn.enable")
+    key = cdp.send("WebAuthn.addVirtualAuthenticator", {"options": AUTHENTICATOR})["authenticatorId"]
+    return cdp, key
+
+
+def begin_login(page, base, name, query=""):
+    page.goto(base + "/login" + query)
+    expect(page.locator("input[type=password]")).to_have_count(0)
+    page.get_by_placeholder("Username", exact=True).fill(name)
+
+
+def continue_login(page):
+    page.get_by_role("button", name="Continue", exact=True).click()
+
+
+def submit_password(page, password):
+    expect(page.get_by_placeholder("Username", exact=True)).to_have_attribute("readonly", "")
+    page.locator("input[type=password]").fill(password)
+    page.get_by_role("button", name="Login", exact=True).click()
+
+
+def add_key(page, base, name, password=None):
+    page.goto(base + "/settings/profile")
+    section = page.locator("section").filter(has=page.get_by_role("heading", name="Security keys"))
+    section.get_by_label("Key name").fill(name)
+    if password is not None:
+        section.get_by_label("Your Current Password", exact=True).fill(password)
+    section.get_by_role("button", name="Register a security key").click()
+    expect(page.get_by_placeholder("Username", exact=True)).to_be_visible(timeout=15000)
 
 
 def wait_for_health(url, process):
@@ -29,12 +115,16 @@ def wait_for_health(url, process):
 
 def run():
     binary = str(Path(os.environ["QA_FILEBROWSER_BIN"]).resolve(strict=True))
+    old_binary = os.environ.get("QA_LEGACY_FILEBROWSER_BIN")
+    if old_binary:
+        old_binary = str(Path(old_binary).resolve(strict=True))
     admin_password, user_password, new_password = (secrets.token_urlsafe(24) for _ in range(3))
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory)
         root = tmp / "files"
         root.mkdir()
         (root / "test.txt").write_text("virtual key acceptance")
+        (root / "redirect").mkdir()
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
@@ -53,83 +143,139 @@ def run():
         cli("config", "init")
         cli("users", "add", "--perm.admin", "--", "fixture-admin", admin_password)
         cli("users", "add", "--", "fixture-user", user_password)
+        if old_binary:
+            cli("users", "add", "--", "fixture-legacy", user_password)
 
-        def start(*, configure_origin=False):
+        def start(*, configure_origin=False, executable=binary):
             env = os.environ.copy()
             if configure_origin and not env.get("QA_WEBAUTHN_BASELINE"):
                 env["FB_WEBAUTHN_ORIGIN"] = origin
             else:
                 env.pop("FB_WEBAUTHN_ORIGIN", None)
-            proc = subprocess.Popen([*opt, "--root", str(root), "--address", "127.0.0.1",
+            proc = subprocess.Popen([executable, *opt[1:], "--root", str(root), "--address", "127.0.0.1",
                                      "--port", str(port), "--baseURL", prefix],
                                     cwd=tmp, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            wait_for_health(base + "/health", proc)
+            try:
+                wait_for_health(base + "/health", proc)
+            except BaseException:
+                if proc.poll() is None:
+                    stop(proc)
+                raise
             return proc
 
         def stop(proc):
             proc.terminate()
             proc.wait(timeout=10)
 
-        process = start(configure_origin=True)
+        process = start(configure_origin=True, executable=old_binary or binary)
         try:
             with sync_playwright() as playwright:
                 browser_path = os.environ.get("QA_CHROMIUM")
                 kwargs = {"executable_path": browser_path} if browser_path else {}
                 browser = playwright.chromium.launch(**kwargs)
                 try:
-                    user = browser.new_page(locale="en-US")
-                    admin = browser.new_page(locale="en-US")
-                    cdp = user.context.new_cdp_session(user)
-                    cdp.send("WebAuthn.enable")
-                    authenticator = {"protocol": "ctap2", "transport": "usb",
-                                     "hasResidentKey": False, "hasUserVerification": True,
-                                     "isUserVerified": True, "automaticPresenceSimulation": True}
-                    primary = cdp.send("WebAuthn.addVirtualAuthenticator", {"options": authenticator})["authenticatorId"]
-
                     def login(page, name, password=None):
-                        page.goto(base + "/login")
-                        page.get_by_placeholder("Username", exact=True).fill(name)
-                        if password is None:
-                            page.get_by_role("button", name="Sign in with a security key").click()
-                        else:
-                            page.locator("input[type=password]").fill(password)
-                            page.locator("input[type=submit]").click()
+                        begin_login(page, base, name)
+                        continue_login(page)
+                        if password is not None:
+                            submit_password(page, password)
                         page.wait_for_url("**/files/**")
 
-                    def add_key(page, name, password=None):
-                        page.goto(base + "/settings/profile")
-                        page.get_by_label("Key name").fill(name)
-                        if password:
-                            section = page.locator("section").filter(has=page.get_by_role("heading", name="Security keys"))
-                            section.get_by_label("Your Current Password", exact=True).fill(password)
-                        statuses = []
-                        def record(response):
-                            if "/api/webauthn/" in response.url:
-                                statuses.append((response.url.rsplit("/api/webauthn/", 1)[1], response.status))
-                        page.on("response", record)
-                        try:
-                            page.get_by_role("button", name="Register a security key").click()
-                            expect(page.get_by_role("button", name="Sign in with a security key")).to_be_visible(timeout=15000)
-                        except AssertionError as err:
-                            raise AssertionError(f"Security-key registration did not complete: {statuses}") from err
-                        finally:
-                            page.remove_listener("response", record)
+                    if old_binary:
+                        legacy = browser.new_page(locale="en-US")
+                        install_key(legacy)
+                        legacy.goto(base + "/login")
+                        legacy.get_by_placeholder("Username", exact=True).fill("fixture-legacy")
+                        legacy.locator("input[type=password]").fill(user_password)
+                        legacy.get_by_role("button", name="Login", exact=True).click()
+                        legacy.wait_for_url("**/files/**")
+                        add_key(legacy, base, "Legacy key", user_password)
+                        stop(process)
+                        process = start()
+                        begin_login(legacy, base, "fixture-legacy")
+                        # Discover the key while suppressing the automatic ceremony.
+                        legacy.route("**/api/webauthn/login/start", lambda route: route.fulfill(status=403))
+                        continue_login(legacy)
+                        legacy.get_by_role("button", name="Use password").click()
+                        submit_password(legacy, user_password)
+                        expect(legacy.get_by_role("alert")).to_contain_text("no fallback password is set")
+                        legacy.unroute("**/api/webauthn/login/start")
+                        login(legacy, "fixture-legacy")
+                        legacy.goto(base + "/settings/profile")
+                        expect(legacy.get_by_text("No fallback password is set for this account.")).to_be_visible()
+                        form = legacy.locator("form").filter(has=legacy.get_by_role("heading", name="Fallback password"))
+                        form.get_by_label("Your new password", exact=True).fill(new_password)
+                        form.get_by_label("Confirm your new password", exact=True).fill(new_password)
+                        form.get_by_role("button", name="Set fallback password").click()
+                        legacy.wait_for_url("**/login")
+                        assert legacy.request.post(base + "/api/login", data={
+                            "username": "fixture-legacy", "password": user_password
+                        }).status == 403
+                        assert legacy.request.post(base + "/api/login", data={
+                            "username": "fixture-legacy", "password": new_password
+                        }).ok
+                        legacy.close()
 
+                    user = browser.new_page(locale="en-US")
+                    admin = browser.new_page(locale="en-US")
+                    cdp, primary = install_key(user)
                     login(user, "fixture-user", user_password)
-                    add_key(user, "Primary key", user_password)
+                    add_key(user, base, "Primary key", user_password)
                     password_body = {"username": "fixture-user", "password": user_password}
-                    assert user.request.post(base + "/api/login", data=password_body).status == 403
 
-                    login(user, "fixture-user")
+                    canceled = browser.new_page(locale="en-US")
+                    canceled.add_init_script("""
+                        navigator.credentials.get = () =>
+                            Promise.reject(new DOMException("Canceled fixture", "NotAllowedError"));
+                    """)
+                    begin_login(canceled, base, "fixture-user")
+                    with canceled.expect_response("**/api/webauthn/login/start") as start_response:
+                        continue_login(canceled)
+                    first = start_response.value.json()["id"]
+                    expect(canceled.locator("input[type=password]")).to_have_count(0)
+                    expect(canceled.get_by_role("alert")).to_contain_text("canceled or timed out")
+                    retry = canceled.get_by_role("button", name="Try again")
+                    with canceled.expect_response("**/api/webauthn/login/start") as retry_response:
+                        retry.click()
+                    assert retry_response.value.json()["id"] != first
+                    expect(canceled.get_by_role("alert")).to_contain_text("canceled or timed out")
+                    canceled.get_by_role("button", name="Use password").click()
+                    submit_password(canceled, user_password)
+                    canceled.wait_for_url("**/files/**")
+                    canceled.close()
+
+                    unsupported = browser.new_page(locale="en-US")
+                    unsupported.add_init_script("window.PublicKeyCredential = undefined;")
+                    begin_login(unsupported, base, "fixture-user")
+                    continue_login(unsupported)
+                    expect(unsupported.get_by_text("this browser cannot use one", exact=False)).to_be_visible()
+                    expect(unsupported.locator("input[type=password]")).to_have_count(0)
+                    expect(unsupported.get_by_role("button", name="Use password")).to_be_enabled()
+                    unsupported.close()
+
+                    lookup_failed = browser.new_page(locale="en-US")
+                    lookup_failed.route("**/api/webauthn/login/method", lambda route: route.fulfill(status=429))
+                    begin_login(lookup_failed, base, "fixture-user")
+                    continue_login(lookup_failed)
+                    expect(lookup_failed.get_by_role("alert")).to_contain_text("Could not check the sign-in method")
+                    expect(lookup_failed.get_by_role("button", name="Try again")).to_be_enabled()
+                    expect(lookup_failed.get_by_role("button", name="Use password")).to_be_enabled()
+                    lookup_failed.close()
+
+                    begin_login(user, base, "fixture-user", "?redirect=/files/redirect/&logout-reason=inactivity")
+                    expect(user.get_by_text("You have been logged out due to inactivity.")).to_be_visible()
+                    continue_login(user)
+                    user.wait_for_url(base + "/files/redirect/")
+
                     # The first key confirms backup enrollment. Swap devices before
                     # the new registration options reach navigator.credentials.create.
                     def use_backup(route):
                         cdp.send("WebAuthn.removeVirtualAuthenticator", {"authenticatorId": primary})
-                        cdp.send("WebAuthn.addVirtualAuthenticator", {"options": authenticator})
+                        cdp.send("WebAuthn.addVirtualAuthenticator", {"options": AUTHENTICATOR})
                         route.continue_()
 
                     user.route("**/api/webauthn/register/start", use_backup)
-                    add_key(user, "Backup key")
+                    add_key(user, base, "Backup key")
                     user.unroute("**/api/webauthn/register/start", use_backup)
                     stop(process)
                     # Cold-copy the database to a new file and open only the copy.
@@ -156,30 +302,71 @@ def run():
                     admin.get_by_label("Your Current Password", exact=True).fill(admin_password)
                     admin.locator("section").get_by_role("button", name="Remove key", exact=True).last.click()
                     expect(row).to_have_count(0)
-                    assert user.request.post(base + "/api/login", data=password_body).status == 403
+                    assert user.request.post(base + "/api/login", data=password_body).ok
 
-                    admin_cdp = admin.context.new_cdp_session(admin)
-                    admin_cdp.send("WebAuthn.enable")
-                    admin_cdp.send("WebAuthn.addVirtualAuthenticator", {"options": authenticator})
-                    add_key(admin, "Admin key", admin_password)
+                    install_key(admin)
+                    add_key(admin, base, "Admin key", admin_password)
                     login(admin, "fixture-admin")
                     user.evaluate("localStorage.removeItem('jwt')")
                     login(user, "fixture-user")
                     stale_token = user.evaluate("localStorage.getItem('jwt')")
                     admin.goto(base + "/settings/users/2")
                     admin.get_by_role("button", name="Reset security keys").click()
-                    expect(admin.get_by_label("Your Current Password", exact=True)).to_have_count(0)
-                    admin.get_by_label("Your new password", exact=True).fill(new_password)
-                    admin.get_by_label("Confirm your new password", exact=True).fill(new_password)
-                    admin.get_by_role("button", name="Set new password and remove keys").click()
+                    reset = admin.locator("form").filter(has=admin.get_by_role("button", name="Remove all keys"))
+                    expect(reset.locator("input[type=password]")).to_have_count(0)
+                    reset.get_by_role("button", name="Remove all keys").click()
                     expect(admin.get_by_text("No security keys are registered.")).to_be_visible()
                     assert user.request.get(base + "/api/users/2", headers={"X-Auth": stale_token}).status == 401
-                    assert user.request.post(base + "/api/login", data=password_body).status == 403
-                    assert user.request.post(base + "/api/login", data={
-                        "username": "fixture-user", "password": new_password
-                    }).ok
-                    print(json.dumps({"verified": "WebAuthn registration, key login, restart, backup and admin reset",
-                                      "basePath": prefix or "/"}))
+                    assert user.request.post(base + "/api/login", data=password_body).ok
+
+                    stop(process)
+                    with ThreadingHTTPServer(("127.0.0.1", 0), FixtureCaptcha) as captcha:
+                        captcha.tokens = []
+                        thread = Thread(target=captcha.serve_forever)
+                        thread.start()
+                        try:
+                            cli("config", "set", "--signup", "--auth.method=json",
+                                "--recaptcha.key=fixture", "--recaptcha.secret=fixture",
+                                f"--recaptcha.host=http://127.0.0.1:{captcha.server_port}")
+                            process = start()
+                            captcha_page = browser.new_page(locale="en-US")
+                            begin_login(captcha_page, base, "fixture-user")
+                            continue_login(captcha_page)
+                            expect(captcha_page.get_by_role("alert")).to_contain_text("Complete the CAPTCHA")
+                            captcha_page.get_by_role("button", name="Solve fixture CAPTCHA").click()
+                            continue_login(captcha_page)
+                            expect(captcha_page.locator("input[type=password]")).to_be_visible()
+                            assert not captcha.tokens
+                            submit_password(captcha_page, user_password)
+                            captcha_page.wait_for_url("**/files/**")
+
+                            signup = browser.new_page(locale="en-US")
+                            signup.route("**/api/webauthn/login/method", lambda route: route.abort())
+                            signup.goto(base + "/login")
+                            signup.get_by_role("button", name="Create an account").click()
+                            signup.get_by_placeholder("Username", exact=True).fill("fixture-signup")
+                            signup.get_by_placeholder("Password", exact=True).fill(new_password)
+                            signup.get_by_placeholder("Password Confirmation", exact=True).fill(new_password)
+                            signup.get_by_role("button", name="Solve fixture CAPTCHA").click()
+                            signup.get_by_role("button", name="Signup", exact=True).click()
+                            signup.wait_for_url("**/files/**")
+
+                            # The admin still has a registered key and its virtual device.
+                            admin.evaluate("localStorage.removeItem('jwt')")
+                            begin_login(admin, base, "fixture-admin")
+                            admin.get_by_role("button", name="Solve fixture CAPTCHA").click()
+                            continue_login(admin)
+                            admin.wait_for_url("**/files/**")
+                            assert len(captcha.tokens) == len(set(captcha.tokens)) == 3
+                        finally:
+                            captcha.shutdown()
+                            thread.join()
+                    print(json.dumps({
+                        "verified": "WebAuthn, fallback, cancellation/retry, unsupported browser, redirect, "
+                                    "backup/restart, admin reset, signup, single-use CAPTCHA",
+                        "legacyUpgrade": bool(old_binary),
+                        "basePath": prefix or "/",
+                    }))
                 finally:
                     browser.close()
         finally:

@@ -45,4 +45,14 @@ QA_BASE_PATH='' QA_FILEBROWSER_BIN=./filebrowser python tests/e2e/security_key.p
 ```
 
 Set `QA_CHROMIUM` to use an existing Chromium-based executable. These tests
-use a virtual authenticator, not a physical YubiKey.
+use a virtual authenticator, not a physical YubiKey. They cover automatic key
+sign-in, canceled assertions and retry, password fallback, unsupported
+browsers, redirects, backup keys and reset, and signup with a local
+single-use CAPTCHA fixture. To additionally exercise an actual key-only
+database created before the fallback feature, supply a pre-change binary
+with its matching embedded frontend:
+
+```sh
+QA_FILEBROWSER_BIN=./filebrowser QA_LEGACY_FILEBROWSER_BIN=/path/to/old/filebrowser \
+  python tests/e2e/security_key.py
+```
