@@ -193,7 +193,7 @@ func keyOperationAllowed(user *users.User, op keyAction) bool {
 		return op.TargetID != 0 && op.KeyID == "" && (op.TargetID == user.ID || user.Perm.Admin)
 	case "add-key":
 		return op.TargetID == user.ID && op.KeyID == ""
-	case "reset-keys":
+	case "reset-keys", "set-fallback-password":
 		return op.TargetID != 0 && op.KeyID == "" && (op.TargetID == user.ID || user.Perm.Admin)
 	case "remove-key":
 		return op.TargetID != 0 && op.KeyID != "" && (op.TargetID == user.ID || user.Perm.Admin)
@@ -458,4 +458,51 @@ func securityKeyChangeError(err error) (int, error) {
 		return http.StatusBadRequest, nil
 	}
 	return http.StatusInternalServerError, err
+}
+
+func (a *securityKeyAuth) setFallbackPassword(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
+	var req struct {
+		NewPassword string `json:"newPassword"`
+		Proof       string `json:"proof"`
+	}
+	if !decodeKeyRequest(w, r, &req) {
+		return http.StatusBadRequest, nil
+	}
+	target := d.raw.(uint)
+	op := keyAction{Action: "set-fallback-password", TargetID: target}
+	if !d.user.HasSecurityKeys || !keyOperationAllowed(d.user, op) {
+		return http.StatusForbidden, nil
+	}
+	state, err := d.store.SecurityKeys.Get(target)
+	if err != nil {
+		return errToStatus(err), err
+	}
+	proof, ok := a.cache.take(req.Proof, func(c keyChallenge) bool {
+		return matchKeyActor(d, c, "proof") && c.action == op.Action && c.targetID == target && c.keyID == ""
+	})
+	if !ok {
+		return http.StatusForbidden, nil
+	}
+	if proof.targetEpoch != state.Epoch {
+		return http.StatusConflict, nil
+	}
+	if len(state.Keys) == 0 || req.NewPassword == "" {
+		return http.StatusBadRequest, nil
+	}
+	hash, err := users.NewPasswordAfterKeyRemoval(req.NewPassword, state.RetiredHash, d.settings.MinimumPasswordLength)
+	if err != nil {
+		return http.StatusBadRequest, err
+	}
+	err = d.store.SecurityKeys.ChangeApproved(accountWriteApproval(d, proof.targetEpoch), target, func(user *users.User, state *users.SecurityState) error {
+		if target == d.user.ID && user.LockPassword {
+			return fberrors.ErrPermissionDenied
+		}
+		user.Password = hash
+		state.PasswordFallback = true
+		return nil
+	})
+	if err != nil {
+		return securityKeyChangeError(err)
+	}
+	return http.StatusNoContent, nil
 }

@@ -108,6 +108,7 @@ func NewHandlerWithSettings(
 		keys.Handle("/register/finish", monkey(keyAuth.guard(withUser(keyAuth.registerFinish), false), "")).Methods("POST")
 		keys.Handle("/users/{id:[0-9]+}", monkey(keyAuth.guard(withSelfOrAdmin(keyAuth.list), false), "")).Methods("GET")
 		keys.Handle("/users/{id:[0-9]+}/remove", monkey(keyAuth.guard(withSelfOrAdmin(keyAuth.remove), false), "")).Methods("POST")
+		keys.Handle("/users/{id:[0-9]+}/fallback-password", monkey(keyAuth.guard(withSelfOrAdmin(keyAuth.setFallbackPassword), false), "")).Methods("POST")
 	}
 
 	users := api.PathPrefix("/users").Subrouter()
