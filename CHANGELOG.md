@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [2.66.3](https://github.com/Anigx/filebrowser/compare/v2.66.2...v2.66.3) (2026-12-01)
+
+### Bug Fixes
+
+* **shares:** revoke links across scopes before resource mutations ([2f72e46](https://github.com/Anigx/filebrowser/commit/2f72e4621a1a57efc661215650798b6e46bcfd83))
+
 ## 2.66.2 (2026-12-01)
 
 ### Bug Fixes
