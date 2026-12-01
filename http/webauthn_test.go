@@ -3,8 +3,11 @@ package fbhttp
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -37,6 +40,118 @@ func TestWebAuthnChallengeLifecycle(t *testing.T) {
 	now = now.Add(time.Minute)
 	_, ok = cache.take(id, nil)
 	require.False(t, ok)
+}
+
+func TestWebAuthnLoginMethod(t *testing.T) {
+	st := sessionTestStorage(t, []byte("test-webauthn-session"))
+	set := &settings.Settings{
+		AuthMethod: auth.MethodJSONAuth, Key: []byte("test-webauthn-session"),
+		WebAuthnOrigin: "http://localhost:8000",
+	}
+	require.NoError(t, st.Settings.Save(set))
+	captchaCalls := 0
+	captcha := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		captchaCalls++
+		_, _ = io.WriteString(w, `{"success":false}`)
+	}))
+	defer captcha.Close()
+	require.NoError(t, st.Auth.Save(&auth.JSONAuth{ReCaptcha: &auth.ReCaptcha{Host: captcha.URL, Secret: "test"}}))
+	account, err := st.Users.Get("", false, uint(1))
+	require.NoError(t, err)
+	enrollTestKey(t, st, account)
+	require.NoError(t, st.Users.Save(&users.User{Username: "password-user", Password: "pw"}))
+	server := &settings.Server{Root: t.TempDir()}
+	a := &securityKeyAuth{origin: set.WebAuthnOrigin, cache: newKeyChallengeCache()}
+	method := handle(a.guard(a.loginMethod, false), "", st, server)
+	call := func(handler http.Handler, path, ip, origin, contentType, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		r.RemoteAddr = ip
+		r.Header.Set("Origin", origin)
+		r.Header.Set("Content-Type", contentType)
+		r.Header.Set("X-Forwarded-For", "192.0.2.200")
+		handler.ServeHTTP(w, r)
+		return w
+	}
+	lookup := func(ip, origin, body string) *httptest.ResponseRecorder {
+		return call(method, "/", ip, origin, "application/json", body)
+	}
+	for username, want := range map[string]string{
+		"session-user": "securityKey", "password-user": "password", "unknown": "password",
+	} {
+		response := lookup("192.0.2.1:123", set.WebAuthnOrigin, fmt.Sprintf(`{"username":%q}`, username))
+		require.Equal(t, http.StatusOK, response.Code)
+		require.Equal(t, fmt.Sprintf(`{"method":%q}`, want), response.Body.String())
+		require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+		require.Equal(t, "application/json; charset=utf-8", response.Header().Get("Content-Type"))
+		require.Empty(t, response.Result().Cookies())
+	}
+	require.Empty(t, a.cache.entries)
+	require.Zero(t, captchaCalls)
+	require.Equal(t, http.StatusForbidden, lookup("192.0.2.1:123", "https://other.example", `{"username":"session-user"}`).Code)
+	for _, invalid := range []string{
+		`null`, `{}`, `{"username":"x","recaptcha":"not allowed"}`, `{"username":"x"} {}`,
+		`{"username":"` + strings.Repeat("x", 257) + `"}`, `{"username":"x"}` + strings.Repeat(" ", 64<<10),
+	} {
+		response := lookup("192.0.2.1:123", "", invalid)
+		require.Equal(t, http.StatusBadRequest, response.Code)
+		require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+	}
+	require.Equal(t, http.StatusBadRequest, call(method, "/", "192.0.2.1:123", "", "text/plain", `{"username":"session-user"}`).Code)
+	require.Equal(t, http.StatusTooManyRequests, lookup("192.0.2.1:456", "", `{"username":"session-user"}`).Code)
+	require.Equal(t, http.StatusOK, lookup("192.0.2.2:123", "", `{"username":"session-user"}`).Code)
+
+	handler, err := NewHandler(nil, nil, nil, st, server, fstest.MapFS{})
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, call(handler, "/api/webauthn/login/method", "192.0.2.1:123", "", "application/json", `{"username":"unknown"}`).Code)
+	for range 10 {
+		require.Equal(t, http.StatusForbidden, call(handler, "/api/login", "192.0.2.1:123", "https://other.example", "application/json", `{"username":"unknown"}`).Code)
+	}
+	require.Equal(t, http.StatusTooManyRequests, call(handler, "/api/login", "192.0.2.1:456", "", "application/json", `{"username":"unknown"}`).Code)
+	require.Equal(t, http.StatusOK, call(handler, "/api/webauthn/login/method", "192.0.2.1:123", "", "application/json", `{"username":"unknown"}`).Code)
+	require.Zero(t, captchaCalls)
+
+	// A separate non-WebAuthn database can start without the method route.
+	plain := sessionTestStorage(t, set.Key)
+	require.NoError(t, plain.Settings.Save(&settings.Settings{AuthMethod: auth.MethodJSONAuth, Key: set.Key}))
+	withoutKeys, err := NewHandler(nil, nil, nil, plain, server, fstest.MapFS{})
+	require.NoError(t, err)
+	require.Equal(t, http.StatusNotFound, call(withoutKeys, "/api/webauthn/login/method", "192.0.2.1:123", "", "application/json", `{"username":"unknown"}`).Code)
+}
+
+func TestWebAuthnLoginBudgets(t *testing.T) {
+	cache := newKeyChallengeCache()
+	now := time.Now()
+	cache.now = func() time.Time { return now }
+	for i := range 20 {
+		peer := fmt.Sprintf("192.0.2.%d:123", i)
+		require.True(t, cache.allowLookup(peer, " Alice "))
+		require.True(t, cache.allowLogin(peer, " Alice "))
+	}
+	require.False(t, cache.allowLookup("192.0.2.20:123", "alice"))
+	require.False(t, cache.allowLogin("192.0.2.20:123", "ALICE"))
+	for i := range keyChallengeLimit - 1 {
+		require.True(t, cache.allowLookup(fmt.Sprintf("peer-%d", i/10), fmt.Sprintf("user-%d", i)))
+	}
+	require.Len(t, cache.lookupAttempts.names, keyChallengeLimit)
+	require.True(t, cache.allowLookup("another-peer", "another-user"))
+	require.Len(t, cache.lookupAttempts.names, keyChallengeLimit)
+
+	challenge := keyChallenge{purpose: "login", actorID: 1}
+	for range loginChallengeLimit {
+		_, err := cache.put(challenge, time.Minute)
+		require.NoError(t, err)
+	}
+	_, err := cache.put(challenge, time.Minute)
+	require.ErrorIs(t, err, errKeyChallengeCapacity)
+	_, err = cache.put(keyChallenge{purpose: "login", actorID: 2}, time.Minute)
+	require.NoError(t, err)
+	now = now.Add(time.Minute)
+	_, err = cache.put(challenge, time.Minute)
+	require.NoError(t, err)
+	require.Len(t, cache.entries, 1)
+	require.True(t, cache.allowLookup("192.0.2.20:123", "alice"))
+	require.True(t, cache.allowLogin("192.0.2.20:123", "alice"))
 }
 
 func TestWebAuthnSetFallbackPassword(t *testing.T) {

@@ -14,6 +14,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/golang-jwt/jwt/v5/request"
 
+	"github.com/filebrowser/filebrowser/v2/auth"
 	fberrors "github.com/filebrowser/filebrowser/v2/errors"
 	"github.com/filebrowser/filebrowser/v2/sessions"
 	"github.com/filebrowser/filebrowser/v2/users"
@@ -138,8 +139,18 @@ func loginHandler(tokenExpireTime time.Duration) handleFunc {
 			return http.StatusInternalServerError, err
 		}
 
-		user, err := auther.Auth(r, d.store.Users, d.settings, d.server)
+		var user *users.User
+		if jsonAuth, ok := auther.(*auth.JSONAuth); d.keyAuth != nil && ok {
+			w.Header().Set("Cache-Control", "no-store")
+			user, err = jsonAuth.AuthWithRateLimit(r, d.store.Users, d.server, func(username string) bool {
+				return d.keyAuth.cache.allowLogin(r.RemoteAddr, username)
+			})
+		} else {
+			user, err = auther.Auth(r, d.store.Users, d.settings, d.server)
+		}
 		switch {
+		case errors.Is(err, auth.ErrLoginRateLimited):
+			return http.StatusTooManyRequests, nil
 		case errors.Is(err, os.ErrPermission):
 			return http.StatusForbidden, nil
 		case err != nil:

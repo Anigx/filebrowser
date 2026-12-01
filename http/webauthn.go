@@ -104,6 +104,32 @@ func (a *securityKeyAuth) beginAssertion(w http.ResponseWriter, r *http.Request,
 	return a.start(w, r, c, options.Response)
 }
 
+func (a *securityKeyAuth) loginMethod(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
+	var req struct {
+		Username string `json:"username"`
+	}
+	valid := decodeKeyRequest(w, r, &req) && req.Username != "" && len(req.Username) <= users.MaxSecurityKeyUsernameBytes
+	if !valid {
+		req.Username = ""
+	}
+	if !a.cache.allowLookup(r.RemoteAddr, req.Username) {
+		return http.StatusTooManyRequests, nil
+	}
+	if !valid {
+		return http.StatusBadRequest, nil
+	}
+	method := "password"
+	account, err := d.store.Users.Get(d.server.Root, d.server.FollowExternalSymlinks, req.Username)
+	switch {
+	case errors.Is(err, fberrors.ErrNotExist):
+	case err != nil:
+		return http.StatusInternalServerError, err
+	case account.HasSecurityKeys:
+		method = "securityKey"
+	}
+	return renderJSON(w, r, map[string]string{"method": method})
+}
+
 func (a *securityKeyAuth) loginStart(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
 	var req struct {
 		Username  string `json:"username"`

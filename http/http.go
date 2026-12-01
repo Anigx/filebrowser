@@ -100,6 +100,7 @@ func NewHandlerWithSettings(
 	api.Handle("/logout", monkey(logoutHandler, "")).Methods("POST")
 	if keyAuth != nil {
 		keys := api.PathPrefix("/webauthn").Subrouter()
+		keys.Handle("/login/method", monkey(keyAuth.guard(keyAuth.loginMethod, false), "")).Methods("POST")
 		keys.Handle("/login/start", monkey(keyAuth.guard(keyAuth.loginStart, true), "")).Methods("POST")
 		keys.Handle("/login/finish", monkey(keyAuth.guard(keyAuth.loginFinish(tokenExpirationTime), true), "")).Methods("POST")
 		keys.Handle("/verify/start", monkey(keyAuth.guard(withUser(keyAuth.verifyStart), false), "")).Methods("POST")
