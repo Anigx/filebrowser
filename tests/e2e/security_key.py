@@ -257,15 +257,17 @@ def check_late_login_token(user, base, password):
     user.clock.install()
     pattern = "**/api/webauthn/login/finish"
     held = []
-    user.route(pattern, lambda route: held.append((route, route.fetch())))
+    user.route(pattern, lambda route: held.append(route))
     begin_login(user, base, "fixture-user")
     with user.expect_request(pattern):
         continue_login(user)
+    expect(user.get_by_text("Waiting for confirmation…", exact=True)).to_be_visible()
+    assert len(held) == 1
+    route = held.pop()
+    response = route.fetch()
+    assert response.ok
     user.clock.fast_forward(8_500)
     expect(user.get_by_role("alert")).to_contain_text("Could not sign in with a security key")
-    assert len(held) == 1
-    route, response = held.pop()
-    assert response.ok
     route.fulfill(response=response)
     user.unroute(pattern)
     expect(user.get_by_role("button", name="Try again")).to_be_enabled()
@@ -566,7 +568,7 @@ def run():
                             captcha.shutdown()
                             thread.join()
                     print(json.dumps({
-                        "verified": "WebAuthn, fallback and proof scope, settings step-up, request timeouts, "
+                        "verified": "WebAuthn, fallback and proof scope, settings step-up, login and verify timeouts, "
                                     "cancellation/retry, unsupported browser, redirect, backup/restart, admin reset, "
                                     "signup retry, single-use CAPTCHA",
                         "legacyUpgrade": bool(old_binary),
