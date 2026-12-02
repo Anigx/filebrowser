@@ -1,25 +1,22 @@
 package runner
 
 import (
+	"errors"
+
 	"github.com/filebrowser/filebrowser/v2/settings"
 )
 
-// ParseCommand parses the command taking in account if the current
-// instance uses a shell to run the commands or just calls the binary
-// directly.
-func ParseCommand(s *settings.Settings, raw string) (command []string, name string, err error) {
+// ParseCommand parses a command into its executable and arguments without
+// passing any part of it to a shell. Legacy shell settings fail closed.
+func ParseCommand(s *settings.Settings, raw string) ([]string, error) {
+	if len(s.Shell) > 0 && s.Shell[0] != "" {
+		return nil, errors.New("shell mode is no longer supported; clear the shell setting and use a direct command or a script file")
+	}
+
 	name, args, err := SplitCommandAndArgs(raw)
 	if err != nil {
-		return
+		return nil, err
 	}
 
-	if len(s.Shell) == 0 || s.Shell[0] == "" {
-		command = append(command, name)
-		command = append(command, args...)
-	} else {
-		command = append(command, s.Shell...)
-		command = append(command, raw)
-	}
-
-	return command, name, nil
+	return append([]string{name}, args...), nil
 }

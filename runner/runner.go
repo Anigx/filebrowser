@@ -59,33 +59,22 @@ func (r *Runner) exec(raw, evt, path, dst string, user *users.User) error {
 		raw = strings.TrimSpace(strings.TrimSuffix(raw, "&"))
 	}
 
-	command, _, err := ParseCommand(r.Settings, raw)
+	command, err := ParseCommand(r.Settings, raw)
 	if err != nil {
-		return err
+		return fmt.Errorf("%s hook: %w", evt, err)
 	}
 
-	envMapping := func(key string) string {
-		switch key {
-		case "FILE":
-			return path
-		case "SCOPE":
-			return user.Scope
-		case "TRIGGER":
-			return evt
-		case "USERNAME":
-			return user.Username
-		case "DESTINATION":
-			return dst
-		default:
-			return os.Getenv(key)
+	// Detect legacy Go variable expansion without reading variable values.
+	// The configured executable and every argument must stay static.
+	for _, arg := range command[1:] {
+		hasExpansion := false
+		expanded := os.Expand(arg, func(string) string {
+			hasExpansion = true
+			return ""
+		})
+		if hasExpansion || expanded != arg {
+			return fmt.Errorf("%s hook: variable expansion in hook arguments is no longer supported; pass a script file that reads the environment", evt)
 		}
-	}
-	for i, arg := range command {
-		if i == 0 {
-			continue
-		}
-
-		command[i] = os.Expand(arg, envMapping)
 	}
 
 	cmd, cancel, err := NewCommand(r.Settings, command)
