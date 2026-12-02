@@ -67,7 +67,8 @@ func NewWebAuthn(raw string) (*webauthn.WebAuthn, error) {
 		RPOrigins:     []string{origin},
 		AuthenticatorSelection: protocol.AuthenticatorSelection{
 			AuthenticatorAttachment: protocol.CrossPlatform,
-			ResidentKey:             protocol.ResidentKeyRequirementDiscouraged,
+			ResidentKey:             protocol.ResidentKeyRequirementRequired,
+			RequireResidentKey:      protocol.ResidentKeyRequired(),
 			UserVerification:        protocol.VerificationRequired,
 		},
 		AttestationPreference: protocol.PreferNoAttestation,

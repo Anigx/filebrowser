@@ -13,6 +13,7 @@ import (
 
 	"github.com/filebrowser/filebrowser/v2/auth"
 	fberrors "github.com/filebrowser/filebrowser/v2/errors"
+	"github.com/filebrowser/filebrowser/v2/execgate"
 	"github.com/filebrowser/filebrowser/v2/settings"
 )
 
@@ -35,7 +36,7 @@ func addConfigFlags(flags *pflag.FlagSet) {
 	flags.Bool("hideLoginButton", false, "hide login button from public pages")
 	flags.Bool("createUserDir", false, "generate user's home directory automatically")
 	flags.Uint("minimumPasswordLength", settings.DefaultMinimumPasswordLength, "minimum password length for new users")
-	flags.String("shell", "", "shell command to which other commands should be appended")
+	flags.String("shell", "", "legacy shell setting; set to an empty string to clear it")
 
 	// NB: these are string so they can be presented as octal in the help text
 	// as that's the conventional representation for modes in Unix.
@@ -155,6 +156,9 @@ func getJSONAuth(flags *pflag.FlagSet, defaultAuther map[string]interface{}) (au
 }
 
 func getHookAuth(flags *pflag.FlagSet, defaultAuther map[string]interface{}) (auth.Auther, error) {
+	if !execgate.Available {
+		return nil, execgate.ErrUnavailable
+	}
 	command, err := flags.GetString("auth.command")
 	if err != nil {
 		return nil, err
@@ -197,7 +201,7 @@ func getAuthentication(flags *pflag.FlagSet, defaults ...interface{}) (settings.
 	return method, auther, nil
 }
 
-func printSettings(ser *settings.Server, set *settings.Settings, auther auth.Auther) error {
+func printSettings(ser *settings.Server, set *settings.Settings, _ auth.Auther) error {
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 
 	fmt.Fprintf(w, "Sign up:\t%t\n", set.Signup)
@@ -263,14 +267,7 @@ func printSettings(ser *settings.Server, set *settings.Settings, auther auth.Aut
 	fmt.Fprintf(w, "\t\tShare:\t%t\n", set.Defaults.Perm.Share)
 	fmt.Fprintf(w, "\t\tDownload:\t%t\n", set.Defaults.Perm.Download)
 
-	w.Flush()
-
-	b, err := json.MarshalIndent(auther, "", "  ")
-	if err != nil {
-		return err
-	}
-	fmt.Printf("\nAuther configuration (raw):\n\n%s\n\n", string(b))
-	return nil
+	return w.Flush()
 }
 
 func getSettings(flags *pflag.FlagSet, set *settings.Settings, ser *settings.Server, auther auth.Auther, all bool) (auth.Auther, error) {

@@ -63,12 +63,18 @@
   }
 }
 
-#login p {
+#login .login-link {
+  display: block;
+  margin: 0.5rem 0 0.5rem auto;
+  padding: 0;
+  background: none;
+  border: none;
   cursor: pointer;
-  text-align: right;
   color: var(--blue);
-  text-transform: lowercase;
-  font-weight: 500;
-  font-size: 0.9rem;
+  text-decoration: underline;
+}
+
+#login .login-hint {
   margin: 0.5rem 0;
+  font-size: 0.9rem;
 }

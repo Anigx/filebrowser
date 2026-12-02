@@ -8,13 +8,17 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/golang-jwt/jwt/v5/request"
 
+	"github.com/filebrowser/filebrowser/v2/audit"
+	"github.com/filebrowser/filebrowser/v2/auth"
 	fberrors "github.com/filebrowser/filebrowser/v2/errors"
+	"github.com/filebrowser/filebrowser/v2/execgate"
 	"github.com/filebrowser/filebrowser/v2/sessions"
 	"github.com/filebrowser/filebrowser/v2/users"
 )
@@ -40,6 +44,7 @@ type userInfo struct {
 	AceEditorTheme        string            `json:"aceEditorTheme"`
 	SessionVersion        uint64            `json:"sessionVersion"`
 	KeyOnly               bool              `json:"keyOnly,omitempty"`
+	HasSecurityKeys       bool              `json:"hasSecurityKeys,omitempty"`
 }
 
 type authToken struct {
@@ -127,6 +132,7 @@ func withAdmin(fn handleFunc) handleFunc {
 }
 
 func loginHandler(tokenExpireTime time.Duration) handleFunc {
+	budget := passwordLoginBudget{attempts: newLoginAttempts()}
 	return func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
 		if r.Body != nil {
 			r.Body = http.MaxBytesReader(w, r.Body, maxAuthBodySize)
@@ -137,15 +143,42 @@ func loginHandler(tokenExpireTime time.Duration) handleFunc {
 			return http.StatusInternalServerError, err
 		}
 
-		user, err := auther.Auth(r, d.store.Users, d.settings, d.server)
+		var user *users.User
+		var retryAfter time.Duration
+		jsonAuth, passwordLogin := auther.(*auth.JSONAuth)
+		if passwordLogin {
+			w.Header().Set("Cache-Control", "no-store")
+			user, err = jsonAuth.AuthWithRateLimit(r, d.store.Users, d.server, func(username string) bool {
+				retryAfter = budget.take(r.RemoteAddr, username, time.Now())
+				return retryAfter == 0
+			})
+		} else {
+			user, err = auther.Auth(r, d.store.Users, d.settings, d.server)
+		}
 		switch {
+		case errors.Is(err, auth.ErrLoginRateLimited):
+			seconds := (retryAfter + time.Second - 1) / time.Second
+			w.Header().Set("Retry-After", strconv.FormatInt(int64(seconds), 10))
+			d.recordEntry(r, audit.Entry{Action: audit.ActionLogin}, nil)
+			return http.StatusTooManyRequests, nil
 		case errors.Is(err, os.ErrPermission):
+			d.recordEntry(r, audit.Entry{Action: audit.ActionLogin}, nil)
 			return http.StatusForbidden, nil
+		case errors.Is(err, execgate.ErrUnavailable):
+			d.recordEntry(r, audit.Entry{Action: audit.ActionLogin}, nil)
+			return http.StatusForbidden, err
 		case err != nil:
+			d.recordEntry(r, audit.Entry{Action: audit.ActionLogin}, nil)
 			return http.StatusInternalServerError, err
 		}
 
-		return printToken(w, d, user, tokenExpireTime, "")
+		status, err := printToken(w, d, user, tokenExpireTime, "")
+		success := status == 0 && err == nil
+		if success && passwordLogin {
+			budget.resetAccount(user.Username)
+		}
+		d.recordEntry(r, audit.Entry{Action: audit.ActionLogin, Success: success}, user)
+		return status, err
 	}
 }
 
@@ -155,7 +188,7 @@ type signupBody struct {
 }
 
 var signupHandler = func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
-	if !d.settings.Signup {
+	if !d.settings.Signup || !d.settings.CreateUserDir {
 		return http.StatusMethodNotAllowed, nil
 	}
 
@@ -198,6 +231,7 @@ var signupHandler = func(w http.ResponseWriter, r *http.Request, d *data) (int, 
 
 	user.Password = pwd
 
+	// Ignore Defaults.Scope: signup always derives a home from the username.
 	derivedScope, err := d.settings.CreateUserHome(user, d.server.Root, false)
 	if err != nil {
 		return http.StatusInternalServerError, err
@@ -223,10 +257,12 @@ func renewHandler(tokenExpireTime time.Duration) handleFunc {
 }
 
 // logoutHandler revokes only the JWT presented on this request.
-var logoutHandler = withUser(func(_ http.ResponseWriter, _ *http.Request, d *data) (int, error) {
+var logoutHandler = withUser(func(_ http.ResponseWriter, r *http.Request, d *data) (int, error) {
 	if err := d.store.Sessions.Revoke(d.sessionID); err != nil {
+		d.recordEntry(r, audit.Entry{Action: audit.ActionLogout}, d.user)
 		return http.StatusInternalServerError, err
 	}
+	d.recordEntry(r, audit.Entry{Action: audit.ActionLogout, Success: true}, d.user)
 	return http.StatusNoContent, nil
 })
 
@@ -252,6 +288,7 @@ func printToken(w http.ResponseWriter, d *data, user *users.User, tokenExpiratio
 			AceEditorTheme:        user.AceEditorTheme,
 			SessionVersion:        user.SessionVersion,
 			KeyOnly:               user.KeyOnly,
+			HasSecurityKeys:       user.HasSecurityKeys,
 		},
 		RegisteredClaims: jwt.RegisteredClaims{
 			IssuedAt:  jwt.NewNumericDate(time.Now()),

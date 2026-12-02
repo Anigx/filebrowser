@@ -8,6 +8,7 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/spf13/afero"
 
+	"github.com/filebrowser/filebrowser/v2/audit"
 	"github.com/filebrowser/filebrowser/v2/auth"
 	"github.com/filebrowser/filebrowser/v2/files"
 	"github.com/filebrowser/filebrowser/v2/settings"
@@ -80,11 +81,18 @@ func NewHandlerWithSettings(
 	})
 	index, static := getStaticHandlers(store, server, assetsFs)
 
+	var auditRecorder *audit.Recorder
+	if store.Audit != nil {
+		auditRecorder = audit.NewRecorder(store.Audit)
+	}
+
+	downloads := newShareDownloads()
 	monkey := func(fn handleFunc, prefix string) http.Handler {
 		return handle(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
 			d.keyAuth = keyAuth
+			d.shareDownloads = downloads
 			return fn(w, r, d)
-		}, prefix, store, server)
+		}, prefix, store, server, auditRecorder)
 	}
 
 	r.HandleFunc("/health", healthHandler)
@@ -100,6 +108,7 @@ func NewHandlerWithSettings(
 	api.Handle("/logout", monkey(logoutHandler, "")).Methods("POST")
 	if keyAuth != nil {
 		keys := api.PathPrefix("/webauthn").Subrouter()
+		keys.Handle("/login/method", monkey(keyAuth.guard(keyAuth.loginMethod, false), "")).Methods("POST")
 		keys.Handle("/login/start", monkey(keyAuth.guard(keyAuth.loginStart, true), "")).Methods("POST")
 		keys.Handle("/login/finish", monkey(keyAuth.guard(keyAuth.loginFinish(tokenExpirationTime), true), "")).Methods("POST")
 		keys.Handle("/verify/start", monkey(keyAuth.guard(withUser(keyAuth.verifyStart), false), "")).Methods("POST")
@@ -108,6 +117,7 @@ func NewHandlerWithSettings(
 		keys.Handle("/register/finish", monkey(keyAuth.guard(withUser(keyAuth.registerFinish), false), "")).Methods("POST")
 		keys.Handle("/users/{id:[0-9]+}", monkey(keyAuth.guard(withSelfOrAdmin(keyAuth.list), false), "")).Methods("GET")
 		keys.Handle("/users/{id:[0-9]+}/remove", monkey(keyAuth.guard(withSelfOrAdmin(keyAuth.remove), false), "")).Methods("POST")
+		keys.Handle("/users/{id:[0-9]+}/fallback-password", monkey(keyAuth.guard(withSelfOrAdmin(keyAuth.setFallbackPassword), false), "")).Methods("POST")
 	}
 
 	users := api.PathPrefix("/users").Subrouter()
@@ -139,6 +149,11 @@ func NewHandlerWithSettings(
 	api.Handle("/settings", monkey(settingsGetHandler, "")).Methods("GET")
 	api.Handle("/settings", monkey(settingsPutHandler, "")).Methods("PUT")
 
+	api.Handle("/audit", monkey(auditGetHandler, "")).Methods("GET")
+	api.Handle("/audit/unread", monkey(auditUnreadHandler, "")).Methods("GET")
+	api.Handle("/audit/seen", monkey(auditSeenHandler, "")).Methods("POST")
+	api.Handle("/audit/export", monkey(auditExportHandler, "")).Methods("GET")
+
 	api.PathPrefix("/raw").Handler(monkey(rawHandler, "/api/raw")).Methods("GET")
 	api.PathPrefix("/preview/{size}/{path:.*}").
 		Handler(monkey(previewHandler(imgSvc, fileCache, server.EnableThumbnails, server.ResizePreview), "/api/preview")).Methods("GET")
@@ -148,6 +163,7 @@ func NewHandlerWithSettings(
 
 	public := api.PathPrefix("/public").Subrouter()
 	public.PathPrefix("/dl").Handler(monkey(publicDlHandler, "/api/public/dl/")).Methods("GET")
+	public.PathPrefix("/dl").Handler(monkey(downloads.issueHandler, "/api/public/dl/")).Methods("POST")
 	public.PathPrefix("/share").Handler(monkey(publicShareHandler, "/api/public/share/")).Methods("GET")
 
 	return stripPrefix(server.BaseURL, r), nil

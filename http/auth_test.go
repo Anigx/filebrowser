@@ -3,9 +3,11 @@ package fbhttp
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/asdine/storm/v3"
@@ -14,11 +16,106 @@ import (
 	"github.com/stretchr/testify/require"
 
 	fbAuth "github.com/filebrowser/filebrowser/v2/auth"
+	"github.com/filebrowser/filebrowser/v2/diskcache"
+	fberrors "github.com/filebrowser/filebrowser/v2/errors"
 	"github.com/filebrowser/filebrowser/v2/sessions"
 	"github.com/filebrowser/filebrowser/v2/settings"
 	"github.com/filebrowser/filebrowser/v2/storage/bolt"
 	"github.com/filebrowser/filebrowser/v2/users"
 )
+
+func TestSignupScopeContainment(t *testing.T) {
+	const username = "new-user"
+	const credentials = `{"username":"new-user","password":"FixturePassword123!"}`
+	for _, tt := range []struct {
+		name          string
+		createUserDir bool
+	}{
+		{name: "with home provisioning", createUserDir: true},
+		{name: "without home provisioning"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			db, err := storm.Open(filepath.Join(t.TempDir(), "db"))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = db.Close() })
+			st, err := bolt.NewStorage(db)
+			require.NoError(t, err)
+			st.Audit = nil
+
+			filePerms := users.Permissions{Create: true, Modify: true, Delete: true, Rename: true, Share: true, Download: true}
+			defaultPerms := filePerms
+			defaultPerms.Admin, defaultPerms.Execute = true, true
+			require.NoError(t, st.Settings.Save(&settings.Settings{
+				Key:                   []byte("test-signing-key"),
+				AuthMethod:            fbAuth.MethodJSONAuth,
+				Signup:                true,
+				CreateUserDir:         tt.createUserDir,
+				UserHomeBasePath:      "/",
+				MinimumPasswordLength: 1,
+				FileMode:              0o644,
+				DirMode:               0o755,
+				Defaults: settings.UserDefaults{
+					Scope: "/", Perm: defaultPerms, Commands: []string{"fixture-command"},
+				},
+			}))
+			require.NoError(t, st.Auth.Save(&fbAuth.JSONAuth{}))
+			handler, err := NewHandler(nil, diskcache.NewNoOp(), newMemoryUploadCache(), st, &settings.Server{Root: root}, fstest.MapFS{})
+			require.NoError(t, err)
+			call := func(method, path, body, token string) *httptest.ResponseRecorder {
+				t.Helper()
+				req := httptest.NewRequest(method, path, strings.NewReader(body))
+				req.Header.Set("X-Auth", token)
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, req)
+				return rec
+			}
+
+			signup := call(http.MethodPost, "/api/signup", credentials, "")
+			user, err := st.Users.Get(root, false, username)
+			if !tt.createUserDir {
+				if user != nil {
+					t.Fatalf("signup without home provisioning created an account with scope %q (status %d)", user.Scope, signup.Code)
+				}
+				require.ErrorIs(t, err, fberrors.ErrNotExist)
+				require.Equal(t, http.StatusMethodNotAllowed, signup.Code)
+				require.NoDirExists(t, filepath.Join(root, username))
+				return
+			}
+
+			require.Equal(t, http.StatusOK, signup.Code, signup.Body.String())
+			require.NoError(t, err)
+			require.Equal(t, "/"+username, user.Scope)
+			require.Equal(t, filePerms, user.Perm)
+			require.Empty(t, user.Commands)
+			require.DirExists(t, filepath.Join(root, username))
+
+			login := call(http.MethodPost, "/api/login", credentials, "")
+			require.Equal(t, http.StatusOK, login.Code, login.Body.String())
+			token := login.Body.String()
+
+			outside := filepath.Join(root, "outside.txt")
+			require.NoError(t, os.WriteFile(outside, []byte("outside fixture"), 0o644))
+			require.Equal(t, http.StatusNotFound, call(http.MethodGet, "/api/raw/outside.txt", "", token).Code)
+			require.Equal(t, http.StatusNotFound, call(http.MethodPut, "/api/resources/outside.txt", "changed", token).Code)
+			require.Equal(t, http.StatusNotFound, call(http.MethodDelete, "/api/resources/outside.txt", "", token).Code)
+			content, err := os.ReadFile(outside)
+			require.NoError(t, err)
+			require.Equal(t, "outside fixture", string(content))
+
+			require.Equal(t, http.StatusOK, call(http.MethodPost, "/api/resources/own.txt", "uploaded", token).Code)
+			require.Equal(t, http.StatusOK, call(http.MethodPut, "/api/resources/own.txt", "updated", token).Code)
+			own := call(http.MethodGet, "/api/raw/own.txt", "", token)
+			require.Equal(t, http.StatusOK, own.Code, own.Body.String())
+			require.Equal(t, "updated", own.Body.String())
+			ownFile := filepath.Join(root, username, "own.txt")
+			require.FileExists(t, ownFile)
+			require.NoFileExists(t, filepath.Join(root, "own.txt"))
+			require.Equal(t, http.StatusNoContent, call(http.MethodDelete, "/api/resources/own.txt", "", token).Code)
+			require.NoFileExists(t, ownFile)
+		})
+	}
+}
 
 // Regression for the username-normalization home-directory collision
 // (GHSA-7rc3-g7h6-22m7): with Signup and CreateUserDir enabled, two distinct
@@ -245,16 +342,17 @@ func TestKeyEnrollmentRevokesSession(t *testing.T) {
 		}}
 		return nil
 	}))
-	blockOldLoginAndToken := func() {
+	checkKeyRequirementAndRevocation := func() {
 		require.Equal(t, http.StatusForbidden, login().Code)
+		require.Equal(t, http.StatusForbidden, call(loginHandler(time.Hour), http.MethodPost, "", `{"username":"alice","password":"wrong"}`).Code)
 		require.Equal(t, http.StatusUnauthorized, call(protected, http.MethodGet, token, "").Code)
 		require.Equal(t, http.StatusUnauthorized, call(renewHandler(time.Hour), http.MethodPost, token, "").Code)
 	}
-	blockOldLoginAndToken()
+	checkKeyRequirementAndRevocation()
 	require.NoError(t, db.Close())
 	db, err = storm.Open(path)
 	require.NoError(t, err)
 	st, err = bolt.NewStorage(db)
 	require.NoError(t, err)
-	blockOldLoginAndToken()
+	checkKeyRequirementAndRevocation()
 }

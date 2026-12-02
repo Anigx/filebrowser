@@ -30,7 +30,7 @@ var usersRecoverPasswordCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if !u.KeyOnly {
+		if !u.HasSecurityKeys {
 			return errors.New("account is not enrolled for security-key login")
 		}
 		set, err := st.Settings.Get()
@@ -77,6 +77,9 @@ func recoverKeyAccount(st *store, id uint, newPassword string, minimum uint) err
 		return err
 	}
 	return st.SecurityKeys.Change(id, state.Epoch, func(user *users.User, security *users.SecurityState) error {
+		if users.CheckPwd(newPassword, user.Password) {
+			return errors.New("choose a password different from the current password")
+		}
 		user.Password = hash
 		security.Keys = nil
 		return nil

@@ -77,6 +77,47 @@ func (s userSecurityBackend) Any() (ok bool, err error) {
 	return ok, err
 }
 
+// FindByHandle resolves a random WebAuthn user handle to its account. The whole
+// bucket is scanned without an early exit so an unknown handle costs the same as
+// a known one and the account's position in the bucket does not leak through
+// timing. A missing or legacy handle never matches.
+func (s userSecurityBackend) FindByHandle(handle []byte) (userID uint, ok bool, err error) {
+	if !users.ValidSecurityHandle(handle) {
+		return 0, false, nil
+	}
+	err = s.db.Bolt.View(func(tx *bolt.Tx) error {
+		bucket := tx.Bucket(userSecurityBucket)
+		if bucket == nil {
+			return nil
+		}
+		cursor := bucket.Cursor()
+		for rawID, raw := cursor.First(); rawID != nil; rawID, raw = cursor.Next() {
+			if len(rawID) != 8 {
+				continue
+			}
+			var state users.SecurityState
+			if err := json.Unmarshal(raw, &state); err != nil {
+				return err
+			}
+			id := uint(binary.BigEndian.Uint64(rawID))
+			// A stored deterministic handle can be derived by anyone from the
+			// account ID, so it is never a valid match even when it is stored.
+			// The derivation only recognizes such a state; it never resolves
+			// the account from the handle.
+			if len(state.Keys) == 0 || users.IsLegacySecurityHandle(id, state.Handle) ||
+				!bytes.Equal(state.Handle, handle) {
+				continue
+			}
+			userID, ok = id, true
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, false, err
+	}
+	return userID, ok, nil
+}
+
 func (s userSecurityBackend) Change(id uint, epoch uint64, apply func(*users.User, *users.SecurityState) error) error {
 	return s.change(id, epoch, nil, apply)
 }
@@ -112,26 +153,45 @@ func (s userSecurityBackend) change(id uint, epoch uint64, approval *users.Write
 		switch {
 		case len(state.Keys) == 0:
 			if len(previousState.Keys) == 0 || user.Password == "" ||
-				user.Password == previousHash || user.Password == previousState.RetiredHash {
+				!previousState.PasswordFallback && (user.Password == previousHash || user.Password == previousState.RetiredHash) {
 				return fberrors.ErrEmptyPassword
 			}
 			state.Handle, state.RetiredHash = nil, ""
+			state.PasswordFallback = false
+			state.AllowPasswordLogin = false
 		case len(previousState.Keys) == 0:
-			random, err := users.RandomPwd(32)
-			if err != nil {
-				return err
-			}
-			user.Password, err = users.HashPwd(random)
-			if err != nil {
-				return err
-			}
-			state.RetiredHash = previousHash
-		default:
 			user.Password = previousHash
-			state.Handle, state.RetiredHash = previousState.Handle, previousState.RetiredHash
+			state.PasswordFallback = previousHash != ""
+			state.AllowPasswordLogin = false
+			state.RetiredHash = ""
+		default:
+			switch {
+			case state.PasswordFallback:
+				if user.Password == "" || !previousState.PasswordFallback &&
+					(user.Password == previousHash || user.Password == previousState.RetiredHash) {
+					return fberrors.ErrEmptyPassword
+				}
+				state.RetiredHash = ""
+			case previousState.PasswordFallback:
+				return fberrors.ErrInvalidDataType
+			default:
+				user.Password = previousHash
+				state.RetiredHash = previousState.RetiredHash
+			}
 		}
 		if len(state.Keys) != 0 {
-			if len(state.Handle) != 32 || state.RetiredHash == "" || len(user.Username) > users.MaxSecurityKeyUsernameBytes {
+			// Keep a valid random handle so credentials registered earlier stay
+			// resolvable. A missing handle or one derived by an earlier release
+			// gets a fresh random one; handles are never derived from the
+			// account ID.
+			if !users.AcceptsStoredSecurityHandle(id, state.Handle) {
+				handle, err := users.NewSecurityHandle()
+				if err != nil {
+					return err
+				}
+				state.Handle = handle
+			}
+			if len(user.Username) > users.MaxSecurityKeyUsernameBytes {
 				return fberrors.ErrInvalidDataType
 			}
 			seen := make(map[string]bool, len(state.Keys))

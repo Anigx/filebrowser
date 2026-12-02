@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"github.com/filebrowser/filebrowser/v2/audit"
 	"github.com/filebrowser/filebrowser/v2/auth"
 	"github.com/filebrowser/filebrowser/v2/sessions"
 	"github.com/filebrowser/filebrowser/v2/settings"
@@ -17,4 +18,5 @@ type Storage struct {
 	Settings     *settings.Storage
 	Sessions     *sessions.Storage
 	SecurityKeys users.SecurityStore
+	Audit        audit.Store
 }

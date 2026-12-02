@@ -41,9 +41,10 @@ func TestScopedFs(t *testing.T) {
 		if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		fs := NewScopedFs(afero.NewOsFs(), "/")
+		volume := filepath.VolumeName(f)
+		fs := NewScopedFs(afero.NewOsFs(), volume+string(filepath.Separator))
 
-		if _, err := fs.Stat(f); err != nil {
+		if _, err := fs.Stat(f[len(volume):]); err != nil {
 			t.Fatalf("expected a path under root scope to be accessible, got %v", err)
 		}
 	})
@@ -256,7 +257,11 @@ type inaccessibleChildFs struct {
 }
 
 func (fs inaccessibleChildFs) Open(name string) (afero.File, error) {
-	file, err := fs.Fs.Open(name)
+	return fs.OpenFile(name, os.O_RDONLY, 0)
+}
+
+func (fs inaccessibleChildFs) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	file, err := fs.Fs.OpenFile(name, flag, perm)
 	if err != nil {
 		return nil, err
 	}

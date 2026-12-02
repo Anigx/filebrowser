@@ -159,6 +159,7 @@
           <input
             class="button button--flat"
             type="submit"
+            :disabled="saving"
             :value="t('buttons.update')"
           />
         </div>
@@ -185,6 +186,7 @@
           <input
             class="button button--flat"
             type="submit"
+            :disabled="saving"
             :value="t('buttons.update')"
           />
         </div>
@@ -237,6 +239,7 @@
           <input
             class="button button--flat"
             type="submit"
+            :disabled="saving"
             :value="t('buttons.update')"
           />
         </div>
@@ -248,9 +251,11 @@
 <script setup lang="ts">
 import { settings as api } from "@/api";
 import { StatusError } from "@/api/utils";
+import { verify } from "@/api/securityKeys";
 import Rules from "@/components/settings/Rules.vue";
 import Themes from "@/components/settings/Themes.vue";
 import UserForm from "@/components/settings/UserForm.vue";
+import { useAuthStore } from "@/stores/auth";
 import { useLayoutStore } from "@/stores/layout";
 import { enableExec } from "@/utils/constants";
 import { getTheme, setTheme } from "@/utils/theme";
@@ -261,6 +266,7 @@ import { useI18n } from "vue-i18n";
 const error = ref<StatusError | null>(null);
 const originalSettings = ref<ISettings | null>(null);
 const settings = ref<ISettings | null>(null);
+const saving = ref(false);
 const debounceTimeout = ref<number | null>(null);
 const pendingChunkSize = ref<string | null>(null);
 
@@ -275,6 +281,7 @@ const $showSuccess = inject<IToastSuccess>("$showSuccess")!;
 const { t } = useI18n();
 
 const layoutStore = useLayoutStore();
+const authStore = useAuthStore();
 
 const formattedChunkSize = computed({
   get() {
@@ -328,7 +335,7 @@ const capitalize = (name: string, where: string | RegExp = "_") => {
 };
 
 const save = async () => {
-  if (settings.value === null) return false;
+  if (settings.value === null || saving.value) return false;
   applyChunkSize();
   const newSettings: ISettings = {
     ...settings.value,
@@ -362,15 +369,20 @@ const save = async () => {
     .split(" ")
     .filter((s) => s !== "");
 
-  if (newSettings.branding.theme !== getTheme()) {
-    setTheme(newSettings.branding.theme);
-  }
-
+  saving.value = true;
   try {
-    await api.update(newSettings);
+    const proof = authStore.user?.hasSecurityKeys
+      ? await verify("update-settings", 0)
+      : undefined;
+    await api.update(newSettings, proof);
+    if (newSettings.branding.theme !== getTheme()) {
+      setTheme(newSettings.branding.theme);
+    }
     $showSuccess(t("settings.settingsUpdated"));
   } catch (e: any) {
     $showError(e);
+  } finally {
+    saving.value = false;
   }
 
   return true;

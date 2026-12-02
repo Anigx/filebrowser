@@ -22,7 +22,12 @@ export interface KeyRemoval {
   newPassword?: string;
 }
 
-async function request(path: string, payload?: object, token = "") {
+async function request(
+  path: string,
+  payload?: object,
+  token = "",
+  signal?: AbortSignal
+) {
   const res = await fetch(`${baseURL}/api/webauthn${path}`, {
     method: payload === undefined ? "GET" : "POST",
     headers: {
@@ -30,24 +35,92 @@ async function request(path: string, payload?: object, token = "") {
       ...(token ? { "X-Auth": token } : {}),
     },
     body: payload === undefined ? undefined : JSON.stringify(payload),
+    signal,
   });
   if (!res.ok) throw new StatusError(await res.text(), res.status);
   return res;
 }
 
-export async function list(userId: number): Promise<{ keys: SecurityKey[] }> {
+export const securityKeyRequestTimeout = 8_000;
+
+async function requestWithDeadline<T>(
+  path: string,
+  payload: object,
+  read: (response: Response) => Promise<T>,
+  token = ""
+): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new StatusError("Security-key request timed out", 0));
+      controller.abort();
+    }, securityKeyRequestTimeout);
+  });
+  try {
+    // Race the entire operation, including the body, so a response that
+    // arrives after the deadline cannot advance the login flow.
+    return await Promise.race([
+      request(path, payload, token, controller.signal).then(read),
+      deadline,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function requestJSON<T>(path: string, payload: object, token = ""): Promise<T> {
+  return requestWithDeadline(
+    path,
+    payload,
+    (response) => response.json(),
+    token
+  );
+}
+
+export async function list(userId: number): Promise<{
+  keys: SecurityKey[];
+  passwordFallback: boolean;
+  requireSecurityKey: boolean;
+}> {
   return (
     await request(`/users/${userId}`, undefined, await getCurrentToken())
   ).json();
 }
 
-export async function login(username: string, recaptcha: string) {
-  const response = await request("/login/start", { username, recaptcha });
-  const { id, publicKey }: Ceremony<PublicKeyCredentialRequestOptionsJSON> =
-    await response.json();
-  const credential = await getSecurityAssertion(publicKey);
-  const result = await request("/login/finish", { id, credential });
-  parseToken(await result.text());
+export async function startLogin(
+  recaptcha: string
+): Promise<Ceremony<PublicKeyCredentialRequestOptionsJSON>> {
+  return requestJSON("/login/start", { recaptcha });
+}
+
+export async function finishLogin(
+  id: string,
+  credential: object
+): Promise<void> {
+  const token = await requestWithDeadline(
+    "/login/finish",
+    { id, credential },
+    (response) => response.text()
+  );
+  parseToken(token);
+}
+
+export async function login(recaptcha: string) {
+  const { id, publicKey } = await startLogin(recaptcha);
+  await finishLogin(id, await getSecurityAssertion(publicKey));
+}
+
+export async function setFallbackPassword(
+  userId: number,
+  newPassword: string,
+  proof: string
+) {
+  await request(
+    `/users/${userId}/fallback-password`,
+    { newPassword, proof },
+    await getCurrentToken()
+  );
 }
 
 export async function verify(
@@ -56,16 +129,16 @@ export async function verify(
   keyID?: string
 ): Promise<string> {
   const token = await getCurrentToken();
-  const response = await request(
-    "/verify/start",
-    { action, targetID, keyID },
+  const { id, publicKey } = await requestJSON<
+    Ceremony<PublicKeyCredentialRequestOptionsJSON>
+  >("/verify/start", { action, targetID, keyID }, token);
+  const credential = await getSecurityAssertion(publicKey);
+  const { proof } = await requestJSON<{ proof: string }>(
+    "/verify/finish",
+    { id, credential },
     token
   );
-  const { id, publicKey }: Ceremony<PublicKeyCredentialRequestOptionsJSON> =
-    await response.json();
-  const credential = await getSecurityAssertion(publicKey);
-  const finish = await request("/verify/finish", { id, credential }, token);
-  return (await finish.json()).proof;
+  return proof;
 }
 
 export async function enroll(

@@ -2,6 +2,84 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [2.66.5](https://github.com/Anigx/filebrowser/compare/v2.66.4...v2.66.5) (2026-12-02)
+
+### Security
+
+* **auth:** make security-key sign-in usernameless with discoverable credentials; registration requests `residentKey: required`, so the authenticator offers the passkey without a username
+* **auth:** answer `login/start` without looking up the account and without `allowCredentials`, with the same response for unknown usernames, accounts without keys, accounts with keys and requests without a username
+* **auth:** resolve `login/finish` through a random per-account user handle that is not derived from the account ID, keep replay protection, and return one uniform `403` for every failure
+* **auth:** compare a presented user handle against the stored security states without an early exit, so the lookup does not short-circuit on whether an account has keys
+* **auth:** never accept user handles stored by the untagged intermediate build that derived them from the account ID; the next registration or other epoch-changing write replaces such a handle with a random one
+* **recovery:** document and test `users recover-password`, which removes all security keys, sets a new password and revokes the account's sessions
+
+### Breaking Changes
+
+* Security keys registered by earlier releases as non-discoverable credentials no longer work for key sign-in. An account that can only sign in with such a key needs the documented `users recover-password` path while the server is stopped and must register a new key afterwards. The old key cannot be used to recover the account.
+
+### Bug Fixes
+
+* **frontend:** allow usernameless security-key sign-in by click and by Enter, keep the username optional on the key stage while password sign-in still requires it, and show a neutral failure message that does not mention a username
+
+## [2.66.4](https://github.com/Anigx/filebrowser/compare/v2.66.3...v2.66.4) (2026-12-02)
+
+### Security
+
+* **auth:** confine self-registration to per-user homes and reject scopes that collide after path normalization ([GHSA-6759-996p-gpj6](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-6759-996p-gpj6))
+* **auth:** apply the password login budget per direct peer IP and normalized username, including instances without WebAuthn and unknown usernames, and answer HTTP 429 with `Retry-After` ([GHSA-cm2r-rg7r-p7gg](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-cm2r-rg7r-p7gg))
+* **auth:** return the same login-method response for every username, so the lookup no longer reads or discloses key enrollment
+* **auth:** require security-key sign-in for new sessions once a first key is enrolled; stored fallback passwords remain but are rejected until password sign-in is allowed again
+* **rules:** evaluate both an in-scope symlink alias and its resolved target, and resolve the deepest existing ancestor for targets that do not exist yet, so uploads, directories, copy destinations, renames, and TUS uploads below an alias are checked before writing ([GHSA-7w29-q235-57m9](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-7w29-q235-57m9), [GHSA-77x8-73f4-5485](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-77x8-73f4-5485))
+* **rules:** resolve non-regex path rule case folding from the filesystem of the concrete path instead of a single server-wide setting ([GHSA-fgm5-pw99-w2p7](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-fgm5-pw99-w2p7))
+* **files:** reject FIFOs and other non-regular files for public and authenticated direct downloads and omit them from archives ([GHSA-8q5j-8wcr-8v2v](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-8q5j-8wcr-8v2v))
+* **files:** limit JSON and `X-Encoding` text reads to 10 MiB of bytes actually read ([GHSA-7xqm-7738-642x](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-7xqm-7738-642x))
+* **shares:** replace legacy password-share URL tokens with download and preview tickets that expire after 60 seconds or first use; existing `?token=` links must be replaced with share-page links ([GHSA-3v48-283x-f2w4](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-3v48-283x-f2w4))
+* **tus:** check the upload lease before and during each PATCH write, abort with HTTP 409 when it is lost, and roll back the unacknowledged prefix ([GHSA-4r8p-gqj2-mwgm](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-4r8p-gqj2-mwgm))
+* **runner:** pass event hook values through the environment and reject the legacy shell wrapper and variable interpolation in configured arguments ([GHSA-jvpw-637p-h3pw](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-jvpw-637p-h3pw))
+* **exec:** reject legacy shell mode at the command endpoint and check the exact target executable against the user's allowlist ([GHSA-8c9q-7855-wfxq](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-8c9q-7855-wfxq))
+* **exec:** reject the command endpoint before the WebSocket upgrade when execution is unavailable or the user lacks execute permission ([GHSA-39cx-23x9-5c8p](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-39cx-23x9-5c8p))
+* **exec:** compile command execution, event hooks, and authentication hooks only into `exec_sandbox` builds; the standard build and the supplied image reject these endpoints, hooks, and settings ([GHSA-hc8f-m8g5-8362](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-hc8f-m8g5-8362), [GHSA-3q2w-42mv-cph4](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-3q2w-42mv-cph4))
+
+### Bug Fixes
+
+* **ci:** publish `latest` for stable Docker releases and add a workflow dispatch path that promotes an existing versioned image to `latest` ([0d5f73c](https://github.com/Anigx/filebrowser/commit/0d5f73c91dc91da47cd3a85751f5bf3e97c542d1), [81fd7df](https://github.com/Anigx/filebrowser/commit/81fd7df12a77695ba2c746e1a9e9ac470b467dce))
+
+## [2.66.3](https://github.com/Anigx/filebrowser/compare/v2.66.2...v2.66.3) (2026-12-01)
+
+### Bug Fixes
+
+* **shares:** revoke links across scopes before resource mutations ([2f72e46](https://github.com/Anigx/filebrowser/commit/2f72e4621a1a57efc661215650798b6e46bcfd83))
+
+## 2.66.2 (2026-12-01)
+
+### Bug Fixes
+
+* remove the obsolete upstream shutdown and archive notices from the settings UI, all locales, the startup log, documentation and templates; the Anigx fork is actively maintained, and the security policy keeps a private reporting channel for this fork
+
+## 2.66.1 (2026-12-01)
+
+### Bug Fixes
+
+* fix the backend lint failure (gocritic mapKey) in the CSV formula test by expressing its cases as a slice of structs; all assertions are unchanged and there is no behavior change
+
+This release supersedes v2.66.0, whose tag CI failed in the Lint Backend job and therefore did not publish a Docker image.
+
+## 2.66.0 (2026-12-01)
+
+### Features
+
+* add an admin-only activity log for security-relevant events with search, paging and action, user and date filters, recording time, user, action, path, size, client IP, User-Agent, HTTP method and status and share id
+* add an unread activity badge to the sidebar, polled every minute and cleared when the activity log is opened
+* add CSV export of the filtered activity log
+
+The log keeps the newest 50,000 entries in the Bolt database and prunes older ones automatically.
+
+## 2.65.0 (2026-12-01)
+
+### Features
+
+* On WebAuthn instances, sign-in now starts with the username and offers the registered security key first. New enrollments retain their password as a fallback; legacy key-only accounts can set a new fallback after key confirmation.
+
 ## [2.63.23](https://github.com/filebrowser/filebrowser/compare/v2.63.22...v2.63.23) (2026-07-27)
 ## [2.63.22](https://github.com/filebrowser/filebrowser/compare/v2.63.21...v2.63.22) (2026-07-27)
 

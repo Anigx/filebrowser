@@ -70,6 +70,43 @@ func symlinkShareStorage(t *testing.T) *storage.Storage {
 	return st
 }
 
+func TestPublicSymlinkShareKeepsOwnerRules(t *testing.T) {
+	scope := t.TempDir()
+	target := filepath.Join(scope, "target")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(scope, "alias")); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+
+	key := []byte("test-signing-key")
+	perm := users.Permissions{Share: true, Download: true}
+	st := denyRuleStorage(t, scope, "/target/restricted", perm, key)
+	if err := st.Share.Save(&share.Link{Hash: "h", UserID: 1, Path: "/alias"}); err != nil {
+		t.Fatal(err)
+	}
+
+	check := withHashFile(false, func(_ http.ResponseWriter, _ *http.Request, d *data) (int, error) {
+		if got := filepath.Clean(d.raw.(*files.FileInfo).RealPath()); got != target {
+			t.Errorf("rebased root = %q; want %q", got, target)
+		}
+		if d.Check("/restricted") {
+			t.Error("rebased checker must retain the owner's target rule")
+		}
+		if !d.Check("/allowed") {
+			t.Error("rebased checker rejected an allowed path")
+		}
+		return http.StatusNoContent, nil
+	})
+	req := newHTTPRequest(t, func(r *http.Request) { r.URL.Path = "h/" })
+	rec := httptest.NewRecorder()
+	handle(check, "", st, &settings.Server{}).ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("opening permitted share root returned HTTP %d", rec.Code)
+	}
+}
+
 // Reproduces GHSA-hf77-9m7w-fq8q: a public directory share whose subtree
 // contains a symlink to a directory outside the share. Requesting a regular
 // file behind that linked ancestor must NOT disclose its contents.

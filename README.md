@@ -13,30 +13,46 @@ File Browser provides a file managing interface within a specified directory and
 
 ## Security
 
-This fork includes targeted security hardening. It does **not** claim to fix
-every known upstream vulnerability. See [`docs/security-status.md`](docs/security-status.md)
-for the fixes, tests, remaining risks, and release requirements.
+This fork addresses a documented subset of the 62 published upstream advisories.
+Each row of the [advisory matrix](docs/security-status.md#advisory-to-fix-to-test-matrix)
+identifies the regression evidence for that advisory, and the listed tests must
+pass before a release. This fork does **not** claim to fix every known upstream
+vulnerability.
+
+[Remaining risks](docs/security-status.md#residual-risk-and-review-boundary)
+include shared rate-limit and challenge budgets behind a reverse proxy or NAT,
+the ability to sign in to a key-enrolled account with a leaked fallback
+password, and the upgrade boundary that old non-discoverable security keys no
+longer work for usernameless sign-in and must be replaced through the documented
+recovery path.
 
 Published upstream advisories remain available from
 [GitHub Security Advisories](https://github.com/filebrowser/filebrowser/security/advisories).
-Report an issue in this fork using the included GitHub issue template; do not
-report fork-specific fixes to the archived upstream project.
+Report vulnerabilities affecting this fork privately as described in
+[`SECURITY.md`](SECURITY.md); do not report them to the archived upstream project.
 
 For deployment:
 
 - **Do not expose File Browser directly to the internet.** Use a separate TLS
   proxy with its own authentication and configure trusted proxy IPs explicitly.
-- **Keep commands, event hooks, and authentication hooks disabled.** The
-  supplied hardened image has no execution sandbox launcher and fails closed.
-  See [`docs/command-execution.md`](docs/command-execution.md).
+- **Do not execute commands or hooks unless you build for it deliberately.**
+  The standard build and the supplied hardened image contain no command, event
+  hook, or authentication hook runner; the related endpoints and settings are
+  rejected at the build boundary. Execution exists only in an explicit
+  `-tags exec_sandbox` build, which delegates scope and process isolation to a
+  separately reviewed external launcher. See
+  [`docs/command-execution.md`](docs/command-execution.md).
 - **Run it unprivileged in the supplied hardened Compose profile**, mounting only
   the directory intended for service. See [`docs/deployment.md`](docs/deployment.md).
-- **Treat a source commit, image ID and acceptance evidence as one release.** A
-  mutable local tag alone is not release provenance.
+- **Record the source commit, immutable image ID, architecture, and exact unit,
+  browser, and restore tests run for each release.** For GHCR packages, record
+  the version tag and index digest for release provenance and rollback.
+  `latest` is a mutable alias for the most recently published stable index;
+  automatic updates remain an operator decision.
 
 ## Documentation
 
-The fork supports [passwordless FIDO2 security-key sign-in](docs/authentication.md#passwordless-security-keys-webauthn),
+The fork supports [FIDO2 security-key-first sign-in with password fallback](docs/authentication.md#security-key-first-login-with-password-fallback),
 including compatible YubiKeys. It is opt-in and uses the built-in JSON auth mode.
 
 Documentation on how to install, configure, and build this project lives in [`docs`](docs) in this repository.

@@ -60,7 +60,9 @@ func hydrateUserSecurity(tx *bolt.Tx, user *users.User) error {
 		return err
 	}
 	user.SessionVersion = state.Epoch
-	user.KeyOnly = len(state.Keys) != 0
+	user.HasSecurityKeys = len(state.Keys) != 0
+	user.KeyOnly = user.HasSecurityKeys && !state.PasswordFallback
+	user.RequireSecurityKey = state.RequiresSecurityKey()
 	return nil
 }
 
@@ -117,7 +119,7 @@ func (st usersBackend) Update(user *users.User, fields ...string) error {
 func (st usersBackend) updateApproved(user *users.User, approval *users.WriteApproval, fields ...string) error {
 	var next *users.User
 	var epoch uint64
-	var keyOnly bool
+	var hasKeys, keyOnly, requireKey bool
 	err := st.db.Bolt.Update(func(tx *bolt.Tx) error {
 		if err := st.checkApproval(tx, approval, user.ID); err != nil {
 			return err
@@ -135,8 +137,17 @@ func (st usersBackend) updateApproved(user *users.User, approval *users.WriteApp
 		}
 		oldPassword := current.Password
 		next = current
-		keyOnly = len(state.Keys) != 0
-		if len(fields) == 0 {
+		hasKeys = len(state.Keys) != 0
+		keyOnly = hasKeys && !state.PasswordFallback
+		if len(fields) == 1 && fields[0] == "RequireSecurityKey" {
+			if approval == nil {
+				return fberrors.ErrPermissionDenied
+			}
+			if !hasKeys || keyOnly && !user.RequireSecurityKey {
+				return fberrors.ErrInvalidDataType
+			}
+			state.AllowPasswordLogin = !user.RequireSecurityKey
+		} else if len(fields) == 0 {
 			if user.SessionVersion != state.Epoch {
 				return users.ErrStaleSecurityState
 			}
@@ -147,9 +158,10 @@ func (st usersBackend) updateApproved(user *users.User, approval *users.WriteApp
 		if keyOnly && next.Password != oldPassword {
 			return users.ErrKeyOnlyAccount
 		}
-		if keyOnly && len(next.Username) > users.MaxSecurityKeyUsernameBytes {
+		if hasKeys && (next.Password == "" && state.PasswordFallback || len(next.Username) > users.MaxSecurityKeyUsernameBytes) {
 			return fberrors.ErrInvalidDataType
 		}
+		next.RequireSecurityKey = false // The policy is stored in SecurityState.
 		if err := st.saveUser(tx, next); err != nil {
 			return err
 		}
@@ -157,10 +169,12 @@ func (st usersBackend) updateApproved(user *users.User, approval *users.WriteApp
 			state.Epoch++
 		}
 		epoch = state.Epoch
+		requireKey = state.RequiresSecurityKey()
 		return writeUserSecurity(tx, user.ID, state)
 	})
 	if err == nil {
-		user.SessionVersion, user.KeyOnly = epoch, keyOnly
+		user.SessionVersion, user.KeyOnly, user.HasSecurityKeys = epoch, keyOnly, hasKeys
+		user.RequireSecurityKey = requireKey
 	}
 	return err
 }
@@ -180,7 +194,7 @@ func mergeUserFields(dst, src *users.User, fields []string) error {
 	target, source := reflect.ValueOf(dst).Elem(), reflect.ValueOf(src).Elem()
 	for _, field := range fields {
 		sf, ok := target.Type().FieldByName(field)
-		if !ok || sf.PkgPath != "" || sf.Tag.Get("json") == "-" || field == "ID" {
+		if !ok || sf.PkgPath != "" || sf.Tag.Get("json") == "-" || field == "ID" || field == "RequireSecurityKey" {
 			return fmt.Errorf("invalid field: %s", field)
 		}
 		target.FieldByIndex(sf.Index).Set(source.FieldByIndex(sf.Index))

@@ -8,12 +8,12 @@ import subprocess
 import tempfile
 import uuid
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
+from qa_url import loopback_base_url
 
-BASE = os.environ.get("QA_BASE_URL", "http://127.0.0.1:8000")
+BASE = loopback_base_url()
 CONTAINER = os.environ.get("QA_CONTAINER", "filebrowser-filebrowser-1")
-assert BASE.startswith("http://127.0.0.1:"), "Only loopback testing permitted"
 
 
 def main():
@@ -28,12 +28,14 @@ def main():
             executable_path=os.environ.get("QA_CHROMIUM", "/usr/bin/chromium") or None,
             args=["--no-sandbox"],
         )
-        context = browser.new_context()
+        context = browser.new_context(locale="en-US")
         page = context.new_page()
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(BASE)
         page.get_by_role("textbox", name="Username").fill("admin")
+        expect(page.get_by_label("Password", exact=True)).to_have_count(0)
+        page.get_by_role("button", name="Use password", exact=True).click()
         page.get_by_label("Password", exact=True).fill(password)
         page.get_by_role("button", name="Login", exact=True).click()
         page.wait_for_url("**/files/**")

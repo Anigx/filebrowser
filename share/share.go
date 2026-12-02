@@ -13,8 +13,7 @@ type Link struct {
 	UserID       uint   `json:"userID"`
 	Expire       int64  `json:"expire"`
 	PasswordHash string `json:"password_hash,omitempty"`
-	// Token is a random value that will only be set when PasswordHash is set. It is
-	// URL-Safe and is used to download links in password-protected shares via a
-	// query arg.
+	// Token is retained for decoding legacy records. It no longer authorizes
+	// requests and is not generated for new shares.
 	Token string `json:"token,omitempty"`
 }

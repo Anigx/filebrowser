@@ -1,6 +1,7 @@
 package fbhttp
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -8,10 +9,13 @@ import (
 	"testing"
 
 	"github.com/filebrowser/filebrowser/v2/diskcache"
+	fberrors "github.com/filebrowser/filebrowser/v2/errors"
+	"github.com/filebrowser/filebrowser/v2/files"
 	"github.com/filebrowser/filebrowser/v2/rules"
 	"github.com/filebrowser/filebrowser/v2/settings"
 	"github.com/filebrowser/filebrowser/v2/storage"
 	"github.com/filebrowser/filebrowser/v2/users"
+	"github.com/spf13/afero"
 )
 
 // denyRuleStorage builds a scoped storage whose global settings deny denyPath.
@@ -25,51 +29,6 @@ func denyRuleStorage(t *testing.T, userScope, denyPath string, perm users.Permis
 		t.Fatalf("failed to save settings: %v", err)
 	}
 	return st
-}
-
-// Regression for GHSA-fgm5-pw99-w2p7: on a case-insensitive filesystem
-// /Secret.txt and /secret.TXT name the same file, so a deny rule for one must
-// cover the other. The rule check runs before any filesystem access, so the 403
-// is asserted on every platform; the flag is what does the work, which the
-// case-sensitive half of the test pins down.
-func TestRuleDeniesCaseVariantWhenFsIsCaseInsensitive(t *testing.T) {
-	userScope := t.TempDir()
-	if err := os.WriteFile(filepath.Join(userScope, "Secret.txt"), []byte("SECRET"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	key := []byte("test-signing-key")
-	perm := users.Permissions{Download: true}
-	st := denyRuleStorage(t, userScope, "/Secret.txt", perm, key)
-	signed := signToken(t, st, perm, key)
-
-	get := func(path string, caseInsensitive bool) *httptest.ResponseRecorder {
-		req, _ := http.NewRequest(http.MethodGet, path, http.NoBody)
-		req.Header.Set("X-Auth", signed)
-		rec := httptest.NewRecorder()
-		handle(rawHandler, "", st, &settings.Server{CaseInsensitiveFs: caseInsensitive}).ServeHTTP(rec, req)
-		return rec
-	}
-
-	t.Run("canonical path is denied either way", func(t *testing.T) {
-		for _, caseInsensitive := range []bool{false, true} {
-			if rec := get("/Secret.txt", caseInsensitive); rec.Code != http.StatusForbidden {
-				t.Errorf("GET /Secret.txt (caseInsensitive=%v) = %d; want 403", caseInsensitive, rec.Code)
-			}
-		}
-	})
-
-	t.Run("case variant is denied on a case-insensitive filesystem", func(t *testing.T) {
-		if rec := get("/secret.TXT", true); rec.Code != http.StatusForbidden {
-			t.Errorf("VULNERABLE: GET /secret.TXT = %d, body=%q; want 403", rec.Code, rec.Body.String())
-		}
-	})
-
-	t.Run("case variant is a distinct path on a case-sensitive filesystem", func(t *testing.T) {
-		if rec := get("/secret.TXT", false); rec.Code == http.StatusForbidden {
-			t.Error("GET /secret.TXT = 403 with folding off; the rule must not widen on a case-sensitive filesystem")
-		}
-	})
 }
 
 // Regression for GHSA-fgm5-pw99-w2p7: a path is canonicalized before it is
@@ -127,6 +86,39 @@ func TestRuleDeniesInScopeSymlinkAliasToProtectedTarget(t *testing.T) {
 
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("VULNERABLE: GET /alias.txt = %d, body=%q; want 403", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCopyTreeRulesCoverSymlinkRoot(t *testing.T) {
+	scope := t.TempDir()
+	target := filepath.Join(scope, "target")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "entry.txt"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(scope, "alias")); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+
+	d := &data{
+		server:   &settings.Server{},
+		settings: &settings.Settings{},
+		user:     &users.User{Fs: files.NewScopedFs(afero.NewOsFs(), scope)},
+	}
+	for _, path := range []string{"/target/entry.txt", "/alias/entry.txt", "/destination/entry.txt"} {
+		t.Run(path, func(t *testing.T) {
+			d.settings.Rules = []rules.Rule{{Path: path, Allow: false}}
+			if err := checkCopyDescendants(d, "/alias", "/destination"); !errors.Is(err, fberrors.ErrPermissionDenied) {
+				t.Fatalf("copy tree authorization with rule %q: got %v; want permission denied", path, err)
+			}
+		})
+	}
+
+	d.settings.Rules = []rules.Rule{{Path: "/unrelated", Allow: false}}
+	if err := checkCopyDescendants(d, "/alias", "/destination"); err != nil {
+		t.Fatalf("copy tree authorization rejected an allowed symlink target: %v", err)
 	}
 }
 

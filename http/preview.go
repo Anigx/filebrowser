@@ -82,13 +82,13 @@ func handleImagePreview(
 ) (int, error) {
 	if (previewSize == PreviewSizeBig && !resizePreview) ||
 		(previewSize == PreviewSizeThumb && !enableThumbnails) {
-		return rawFileHandler(w, r, file)
+		return rawFileHandler(w, r, file, "private")
 	}
 
 	format, err := imgSvc.FormatFromExtension(file.Extension)
 	// Unsupported extensions directly return the raw data
 	if errors.Is(err, img.ErrUnsupportedFormat) || format == img.FormatGif {
-		return rawFileHandler(w, r, file)
+		return rawFileHandler(w, r, file, "private")
 	}
 	if err != nil {
 		return errToStatus(err), err
@@ -114,7 +114,7 @@ func handleImagePreview(
 
 func createPreview(imgSvc ImgService, fileCache FileCache,
 	file *files.FileInfo, previewSize PreviewSize) ([]byte, error) {
-	fd, err := file.Fs.Open(file.Path)
+	fd, err := files.OpenRegularFile(file.Fs, file.Path)
 	if err != nil {
 		return nil, err
 	}

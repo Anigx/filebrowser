@@ -22,3 +22,4 @@ filebrowser users recover-password <id|username> [flags]
 ## See Also
 
 * [filebrowser users](filebrowser-users.md)	 - Users management utility
+

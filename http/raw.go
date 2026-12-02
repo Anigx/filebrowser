@@ -74,14 +74,14 @@ func setContentDisposition(w http.ResponseWriter, r *http.Request, file *files.F
 	}
 }
 
-var rawHandler = withUser(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
+var rawHandler = withAudit(describeDownload, withUser(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
 	if !d.user.Perm.Download {
 		return http.StatusAccepted, nil
 	}
 
 	file, err := files.NewFileInfo(&files.FileOptions{
 		Fs:         d.user.Fs,
-		Path:       r.URL.Path,
+		Path:       slashClean(r.URL.Path),
 		Modify:     d.user.Perm.Modify,
 		Expand:     false,
 		ReadHeader: d.server.TypeDetectionByHeader,
@@ -91,17 +91,12 @@ var rawHandler = withUser(func(w http.ResponseWriter, r *http.Request, d *data) 
 		return errToStatus(err), err
 	}
 
-	if files.IsNamedPipe(file.Mode) {
-		setContentDisposition(w, r, file)
-		return 0, nil
-	}
-
 	if !file.IsDir {
-		return rawFileHandler(w, r, file)
+		return rawFileHandler(w, r, file, "private")
 	}
 
 	return rawDirHandler(w, r, d, file)
-})
+}))
 
 func getFiles(d *data, path, commonPath string) ([]archives.FileInfo, error) {
 	if !d.Check(path) {
@@ -112,9 +107,7 @@ func getFiles(d *data, path, commonPath string) ([]archives.FileInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Opening a FIFO blocks until a writer connects. Archive generation must not
-	// let a readable directory entry turn into an indefinitely blocked request.
-	if files.IsNamedPipe(info.Mode()) {
+	if !info.IsDir() && !info.Mode().IsRegular() {
 		return nil, nil
 	}
 
@@ -142,13 +135,16 @@ func getFiles(d *data, path, commonPath string) ([]archives.FileInfo, error) {
 			FileInfo:      info,
 			NameInArchive: nameInArchive,
 			Open: func() (fs.File, error) {
-				return d.user.Fs.Open(path)
+				if info.IsDir() {
+					return files.OpenDirectory(d.user.Fs, path)
+				}
+				return files.OpenRegularFile(d.user.Fs, path)
 			},
 		})
 	}
 
 	if info.IsDir() {
-		f, err := d.user.Fs.Open(path)
+		f, err := files.OpenDirectory(d.user.Fs, path)
 		if err != nil {
 			return nil, err
 		}
@@ -221,17 +217,17 @@ func rawDirHandler(w http.ResponseWriter, r *http.Request, d *data, file *files.
 	return 0, nil
 }
 
-func rawFileHandler(w http.ResponseWriter, r *http.Request, file *files.FileInfo) (int, error) {
-	fd, err := file.Fs.Open(file.Path)
+func rawFileHandler(w http.ResponseWriter, r *http.Request, file *files.FileInfo, cacheControl string) (int, error) {
+	fd, err := files.OpenRegularFile(file.Fs, file.Path)
 	if err != nil {
-		return http.StatusInternalServerError, err
+		return errToStatus(err), err
 	}
 	defer fd.Close()
 
 	setContentDisposition(w, r, file)
 	w.Header().Add("Content-Security-Policy", `script-src 'none';`)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "private")
+	w.Header().Set("Cache-Control", cacheControl)
 	http.ServeContent(w, r, file.Name, file.ModTime, fd)
 	return 0, nil
 }

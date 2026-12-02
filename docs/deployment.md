@@ -17,6 +17,27 @@ The registry selects Linux AMD64 or ARM64. See the
 Back up existing deployment data before upgrading, and follow the same runtime
 and HTTPS requirements below.
 
+`ghcr.io/anigx/filebrowser:latest` is a convenience alias for the most recently
+published stable package. It resolves to the same multi-platform index as that
+release's version tag. For reproducible deployments, rollback, and release
+provenance, use a version tag or pin the index digest. Choosing `latest` does not
+update a running container by itself; pulling and redeploying, including any
+automatic updates, is an operator decision.
+
+### Password-protected share links after upgrading
+
+Previously copied direct download or preview links containing `?token=…` for a
+password-protected share stop working after the upgrade. Send the original
+`/share/<hash>` page link instead. Recipients can enter the existing password
+and start a new download or preview from that page. Direct links for shares
+without a password keep working.
+
+Password-protected downloads and previews use a one-use ticket valid for up to
+60 seconds. Browser media seeking and download resumption use a separate
+HttpOnly cookie scoped to that transfer, valid for up to one hour. If the
+server restarts before a ticket is used, start the download again from the
+share page.
+
 ## Build from this checkout
 
 Requirements: Docker Engine with BuildKit and Docker Compose v2 or newer. Run
@@ -75,13 +96,19 @@ tunnel. Do not enable command execution, unsafe symlink following, or trust
 arbitrary proxy headers. These protections are application defaults, not inert
 Compose environment variables.
 
-To enable passwordless security-key sign-in, follow the
-[WebAuthn setup](authentication.md#passwordless-security-keys-webauthn).
+To enable security-key-first sign-in with password fallback, follow the
+[WebAuthn setup](authentication.md#security-key-first-login-with-password-fallback).
 On v2.64.1 or newer, add `FB_WEBAUTHN_ORIGIN=https://files.example.com` to
 `.env` when using the supplied Compose file and recreate the service. If
 you use your own Compose file, set it under the service's `environment`.
 Use the origin seen by the browser at the HTTPS proxy, and keep the
 entire database in your backup so the registered public credentials are restored.
+Security-key sign-in uses discoverable credentials. Keys registered by older
+releases are not discoverable and no longer work for key sign-in; an affected
+key-only account must be recovered with the user editor or the offline
+`filebrowser --database /path/to/filebrowser.db users recover-password USERNAME`
+command, then register a new key after signing in with a password. The recovery
+command replaces the password and removes all registered keys.
 
 ### Custom health endpoints
 
@@ -208,17 +235,26 @@ the loaded image ID against the source over a trusted channel.
 
 ---
 
-## Self-Registration (Signup)
+## Self-registration (signup)
 
-File Browser allows you to enable user self-registration (signup). This can be enabled via **Settings → Global Settings**, or with `filebrowser config set --signup`. Self-registered users inherit the configured **user defaults**, including the scope.
+Under **Settings → Global Settings**, enable both self-registration
+(`signup`) and automatic creation of user directories (`createUserDir`). Via
+CLI, use `filebrowser config set --signup --createUserDir`. If `createUserDir`
+is off, the sign-in page hides registration and the API responds with HTTP
+405 without creating an account.
 
-> [!WARNING]
->
-> By default, the user scope is the server's root, so a self-registered user could read,
-> modify, and delete every file File Browser serves. To prevent this, either:
->
-> a. Enable `createUserDir` so each user gets their own directory; or
-> b. If users are meant to share files, set the default scope to something other than the root.
+The scope of new accounts is derived from `userHomeBasePath` and the
+normalized username, for example `/users/alice` with the default base
+`/users`. `defaults.scope` is ignored for self-registration. Only the
+account's own directory scope is assigned; the default file permissions
+apply within it. Admin rights, execute rights and predefined commands are
+not granted.
+
+Keep the base directory for user directories free of unrelated data and
+symlink aliases and leave `followExternalSymlinks` disabled so that file
+operations stay within the assigned directory. Already registered accounts
+keep their previous scope; review it if self-registration without
+`createUserDir` was previously possible.
 
 ## Fail2ban
 

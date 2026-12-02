@@ -55,7 +55,7 @@
     <div v-if="!noAuth" class="column">
       <form
         class="card"
-        v-if="!authStore.user?.lockPassword && !authStore.user?.keyOnly"
+        v-if="!authStore.user?.lockPassword && !authStore.user?.hasSecurityKeys"
         @submit="updatePassword"
       >
         <div class="card-title">
@@ -97,6 +97,9 @@
           />
         </div>
       </form>
+      <a v-else-if="!authStore.user?.lockPassword" href="#security-keys">
+        {{ t("securityKeys.fallbackPassword") }}
+      </a>
     </div>
     <div v-if="securityKeysEnabled && authStore.user" class="column">
       <SecurityKeys

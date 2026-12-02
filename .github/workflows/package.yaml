@@ -1,12 +1,22 @@
 name: Publish Docker package
 
 on:
+  release:
+    types: [published]
+  # CI publishes with GITHUB_TOKEN, which does not trigger release workflows.
+  workflow_run:
+    workflows: [Continuous Integration]
+    types: [completed]
   workflow_dispatch:
     inputs:
       release_tag:
         description: Existing stable GitHub release tag (e.g. v2.64.0)
         required: true
         type: string
+      promote_latest_only:
+        description: Point latest at the existing versioned image without rebuilding it
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -20,7 +30,14 @@ env:
 
 jobs:
   verify:
-    if: github.repository == 'Anigx/filebrowser' && github.ref == 'refs/heads/master'
+    if: >-
+      github.repository == 'Anigx/filebrowser' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') ||
+       (github.event_name == 'release' && github.event.release.prerelease == false &&
+        github.ref == format('refs/tags/{0}', github.event.release.tag_name)) ||
+       (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        startsWith(github.event.workflow_run.head_branch, 'v')))
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -36,13 +53,18 @@ jobs:
       - name: Verify released source and acceptance
         id: release
         env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name || github.event.workflow_run.head_branch }}
+          CI_SHA: ${{ github.event.workflow_run.head_sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           sh docker/test-package-release.sh
           version=$(sh docker/package-release.sh validate-tag "$RELEASE_TAG")
           sha=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
+          if [[ -n "$CI_SHA" && "$CI_SHA" != "$sha" ]]; then
+            echo "CI source does not match the release tag." >&2
+            exit 1
+          fi
           run=$(sh docker/package-release.sh verify-ci "$RELEASE_TAG" "$sha")
           printf 'version=%s\nsha=%s\n' "$version" "$sha" >> "$GITHUB_OUTPUT"
           printf 'Source: `%s`; [CI evidence](https://github.com/Anigx/filebrowser/actions/runs/%s)\n' \
@@ -51,6 +73,7 @@ jobs:
   build:
     name: Build and smoke-test ${{ matrix.arch }}
     needs: verify
+    if: github.event_name != 'workflow_dispatch' || !inputs.promote_latest_only
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -137,7 +160,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.repository_owner }}
           password: ${{ github.token }}
-      - name: Publish versioned AMD64 and ARM64 index
+      - name: Publish versioned AMD64 and ARM64 index and latest alias
         run: |
           set -euo pipefail
           version_ref="$IMAGE:$RELEASE_VERSION"
@@ -168,7 +191,69 @@ jobs:
           docker buildx imagetools inspect --raw "$version_ref" | verify_index
           digest=$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$version_ref" | jq -er '.digest')
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+
+          docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$amd" "$IMAGE@$arm"
+          latest_digest=$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$IMAGE:latest" | jq -er '.digest')
+          if [[ "$latest_digest" != "$digest" ]]; then
+            echo "Index digest mismatch: $IMAGE:latest is $latest_digest, expected $digest from $version_ref." >&2
+            exit 1
+          fi
+
           {
             printf 'Package: `%s`\n\nSource: `%s`\n\nIndex: `%s`\n\n' "$version_ref" "$SOURCE_SHA" "$digest"
+            printf 'Alias: `%s` (same index)\n\n' "$IMAGE:latest"
             printf 'Linux AMD64: `%s`\n\nLinux ARM64: `%s`\n' "$amd" "$arm"
-          } >> "$GITHUB_STEP_SUMMARY"
+           } >> "$GITHUB_STEP_SUMMARY"
+
+  promote-latest:
+    name: Promote existing version to latest
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && inputs.promote_latest_only
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    env:
+      RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ github.token }}
+      - name: Promote and verify the existing AMD64 and ARM64 index
+        run: |
+          set -euo pipefail
+          version_ref="$IMAGE:$RELEASE_VERSION"
+          latest_ref="$IMAGE:latest"
+          index_digest() {
+            docker buildx imagetools inspect --format '{{json .Manifest}}' "$1" | \
+              jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))'
+          }
+
+          digest=$(index_digest "$version_ref")
+          platforms=$(docker buildx imagetools inspect --raw "$IMAGE@$digest" | jq -er '
+            .manifests
+            | select(length == 2 and
+                all(.[]; .platform.os == "linux" and (.digest | test("^sha256:[0-9a-f]{64}$"))) and
+                (map(.platform.architecture) | sort) == ["amd64", "arm64"] and
+                (map(.digest) | unique | length) == 2)
+            | .[].digest
+          ')
+          mapfile -t platform_digests <<< "$platforms"
+          sources=("$IMAGE@${platform_digests[0]}" "$IMAGE@${platform_digests[1]}")
+
+          # Buildx appends a newline when printing the dry-run index.
+          candidate=$(docker buildx imagetools create --dry-run "${sources[@]}" | head -c -1 | sha256sum)
+          if [[ "sha256:${candidate%% *}" != "$digest" ]]; then
+            echo "Refusing to update $latest_ref: the platform digests do not reproduce the index of $version_ref." >&2
+            exit 1
+          fi
+
+          docker buildx imagetools create --tag "$latest_ref" "${sources[@]}"
+          latest_digest=$(index_digest "$latest_ref")
+          if [[ "$latest_digest" != "$digest" || "$(index_digest "$version_ref")" != "$digest" ]]; then
+            echo "Expected $latest_ref and $version_ref to both have the original index digest $digest." >&2
+            exit 1
+          fi
+          printf "Promoted \`%s\` to \`%s\` with index \`%s\`.\n" \
+            "$version_ref" "$latest_ref" "$digest" >> "$GITHUB_STEP_SUMMARY"

@@ -21,8 +21,8 @@ import (
 
 // shareResponse is the client-facing representation of a share. It deliberately
 // omits the server-side secrets of share.Link — the bcrypt PasswordHash (which
-// would be crackable offline) and the bypass Token — exposing only whether the
-// share is password-protected via HasPassword.
+// would be crackable offline) and any legacy token — exposing only whether
+// the share is password-protected via HasPassword.
 type shareResponse struct {
 	Hash        string `json:"hash"`
 	Path        string `json:"path"`
@@ -212,26 +212,35 @@ var sharePostHandler = withPermShare(func(w http.ResponseWriter, r *http.Request
 		return status, err
 	}
 
-	var token string
-	if len(hash) > 0 {
-		tokenBuffer := make([]byte, 96)
-		if _, err := rand.Read(tokenBuffer); err != nil {
-			return http.StatusInternalServerError, err
-		}
-		token = base64.URLEncoding.EncodeToString(tokenBuffer)
-	}
-
 	s = &share.Link{
 		Path:         r.URL.Path,
 		Hash:         str,
 		Expire:       expire,
 		UserID:       d.user.ID,
 		PasswordHash: string(hash),
-		Token:        token,
 	}
 
-	if err := d.store.Share.Save(s); err != nil {
-		return http.StatusInternalServerError, err
+	status = http.StatusInternalServerError
+	err = d.store.Share.WithPathMutation(func() error {
+		// Recheck after taking the lock. A mutation may have removed the
+		// target since the initial stat, or an admin may have changed scope.
+		owner, err := d.store.Users.Get(d.server.Root, d.server.FollowExternalSymlinks, s.UserID)
+		if err != nil {
+			status = errToStatus(err)
+			return err
+		}
+		if owner.Scope != d.user.Scope || !owner.Perm.Share || !owner.Perm.Download {
+			status = http.StatusForbidden
+			return fberrors.ErrPermissionDenied
+		}
+		if _, err := owner.Fs.Stat(s.Path); err != nil {
+			status = errToStatus(err)
+			return err
+		}
+		return d.store.Share.Save(s)
+	})
+	if err != nil {
+		return status, err
 	}
 
 	return renderJSON(w, r, toShareResponse(s))

@@ -25,6 +25,7 @@ type User struct {
 	Scope                 string        `json:"scope"`
 	Locale                string        `json:"locale"`
 	LockPassword          bool          `json:"lockPassword"`
+	RequireSecurityKey    bool          `json:"requireSecurityKey"`
 	ViewMode              ViewMode      `json:"viewMode"`
 	SingleClick           bool          `json:"singleClick"`
 	RedirectAfterCopyMove bool          `json:"redirectAfterCopyMove"`
@@ -39,8 +40,10 @@ type User struct {
 	// SessionVersion is persisted and included in every token. Incrementing it
 	// revokes all previously issued sessions for this user, including after a
 	// process restart.
-	SessionVersion uint64 `json:"-" yaml:"-"`
-	KeyOnly        bool   `json:"-" yaml:"-"`
+	SessionVersion  uint64 `json:"-" yaml:"-"`
+	HasSecurityKeys bool   `json:"-" yaml:"-"`
+	// KeyOnly marks an enrolled account without a usable password.
+	KeyOnly bool `json:"-" yaml:"-"`
 }
 
 // GetRules implements rules.Provider.
@@ -95,9 +98,12 @@ func (u *User) Clean(baseScope string, followExternalSymlinks bool, fields ...st
 	}
 
 	if u.Fs == nil {
-		scope := u.Scope
-		scope = filepath.Join(baseScope, filepath.Join("/", scope))
-		u.Fs = files.NewFs(afero.NewOsFs(), scope, followExternalSymlinks)
+		scope := filepath.Join("/", u.Scope)
+		if followExternalSymlinks {
+			u.Fs = files.NewFs(afero.NewOsFs(), filepath.Join(baseScope, scope), true)
+		} else {
+			u.Fs = files.NewScopedFs(files.NewScopedFs(afero.NewOsFs(), baseScope), scope)
+		}
 	}
 
 	return nil

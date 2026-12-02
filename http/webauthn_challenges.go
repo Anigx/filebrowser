@@ -2,7 +2,6 @@ package fbhttp
 
 import (
 	"errors"
-	"net"
 	"sync"
 	"time"
 
@@ -10,8 +9,10 @@ import (
 )
 
 const (
-	keyChallengeLimit = 1024
-	keyProofTimeout   = time.Minute
+	keyChallengeLimit   = 1024
+	keyProofTimeout     = time.Minute
+	loginChallengeLimit = 8
+	loginPeerLimit      = 2
 )
 
 type keyChallenge struct {
@@ -19,25 +20,23 @@ type keyChallenge struct {
 	actorID, targetID                        uint
 	actorEpoch, targetEpoch                  uint64
 	handle                                   []byte
+	peer                                     string
 	session                                  webauthn.SessionData
 	expires                                  time.Time
 }
 
-type keyAttempt struct {
-	num     int
-	expires time.Time
-}
-
 type keyChallengeCache struct {
-	mu       sync.Mutex
-	entries  map[string]keyChallenge
-	attempts map[string]keyAttempt
-	now      func() time.Time
+	mu             sync.Mutex
+	entries        map[string]keyChallenge
+	attempts       peerAttempts
+	lookupAttempts loginAttempts
+	now            func() time.Time
 }
 
 func newKeyChallengeCache() *keyChallengeCache {
 	return &keyChallengeCache{
-		entries: make(map[string]keyChallenge), attempts: make(map[string]keyAttempt), now: time.Now,
+		entries: make(map[string]keyChallenge), attempts: newPeerAttempts(), now: time.Now,
+		lookupAttempts: newLoginAttempts(),
 	}
 }
 
@@ -49,13 +48,34 @@ func (c *keyChallengeCache) put(state keyChallenge, ttl time.Duration) (string, 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
-	if len(c.entries) >= keyChallengeLimit {
+	if state.purpose == "login" || len(c.entries) >= keyChallengeLimit {
+		open, fromPeer := 0, 0
+		var oldestID string
+		var oldestExpiry time.Time
 		for id, entry := range c.entries {
 			if !now.Before(entry.expires) {
 				delete(c.entries, id)
+			} else if entry.purpose == "login" &&
+				(state.actorID != 0 && entry.actorID == state.actorID ||
+					state.actorID == 0 && entry.peer == state.peer) {
+				// Usernameless start has no account yet, so its per-account
+				// challenge budget is applied per peer instead.
+				open++
+				if entry.peer == state.peer {
+					fromPeer++
+					if oldestID == "" || entry.expires.Before(oldestExpiry) {
+						oldestID, oldestExpiry = id, entry.expires
+					}
+				}
 			}
 		}
-		if len(c.entries) >= keyChallengeLimit {
+		// Retrying from the same peer only replaces that peer's own challenge.
+		// A single peer must leave slots available to other peers of the account.
+		if state.purpose == "login" && fromPeer >= loginPeerLimit {
+			delete(c.entries, oldestID)
+			open--
+		}
+		if len(c.entries) >= keyChallengeLimit || state.purpose == "login" && open >= loginChallengeLimit {
 			return "", errKeyChallengeCapacity
 		}
 	}
@@ -85,31 +105,21 @@ func (c *keyChallengeCache) take(id string, match func(keyChallenge) bool) (keyC
 }
 
 func (c *keyChallengeCache) allowAnonymous(peer string) bool {
-	ip, _, err := net.SplitHostPort(peer)
-	if err != nil {
-		ip = peer
-	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.attempts.allow(peerIP(peer), c.now(), 60).IsZero()
+}
+
+func (c *keyChallengeCache) allowLookup(peer, username string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
-	attempt := c.attempts[ip]
-	if !now.Before(attempt.expires) {
-		if len(c.attempts) >= keyChallengeLimit {
-			for key, value := range c.attempts {
-				if !now.Before(value.expires) {
-					delete(c.attempts, key)
-				}
-			}
-			if len(c.attempts) >= keyChallengeLimit {
-				return false
-			}
-		}
-		attempt = keyAttempt{expires: now.Add(time.Minute)}
-	}
-	if attempt.num >= 60 {
+	if !c.lookupAttempts.peers.allow(peerIP(peer), now, loginPeerAttempts).IsZero() {
 		return false
 	}
-	attempt.num++
-	c.attempts[ip] = attempt
-	return true
+	if username == "" {
+		return true
+	}
+	retryAt, full := c.lookupAttempts.names.allow(loginNameKey(username), now, loginNameAttempts)
+	return retryAt.IsZero() || full
 }

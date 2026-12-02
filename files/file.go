@@ -48,7 +48,6 @@ type FileInfo struct {
 	Subtitles  []string          `json:"subtitles,omitempty"`
 	Content    string            `json:"content,omitempty"`
 	Checksums  map[string]string `json:"checksums,omitempty"`
-	Token      string            `json:"token,omitempty"`
 	currentDir []os.FileInfo     `json:"-"`
 	Resolution *ImageResolution  `json:"resolution,omitempty"`
 }
@@ -61,7 +60,6 @@ type FileOptions struct {
 	Expand     bool
 	ReadHeader bool
 	CalcImgRes bool
-	Token      string
 	Checker    rules.Checker
 	Content    bool
 }
@@ -124,7 +122,6 @@ func stat(opts *FileOptions) (*FileInfo, error) {
 			IsSymlink: IsSymlink(info.Mode()),
 			Size:      info.Size(),
 			Extension: filepath.Ext(info.Name()),
-			Token:     opts.Token,
 		}
 	}
 
@@ -159,7 +156,6 @@ func stat(opts *FileOptions) (*FileInfo, error) {
 		IsDir:     info.IsDir(),
 		Size:      info.Size(),
 		Extension: filepath.Ext(info.Name()),
-		Token:     opts.Token,
 	}
 
 	return file, nil
@@ -176,7 +172,7 @@ func (i *FileInfo) Checksum(algo string) error {
 		i.Checksums = map[string]string{}
 	}
 
-	reader, err := i.Fs.Open(i.Path)
+	reader, err := OpenRegularFile(i.Fs, i.Path)
 	if err != nil {
 		return err
 	}
@@ -220,7 +216,13 @@ func (i *FileInfo) RealPath() string {
 }
 
 func (i *FileInfo) detectType(modify, saveContent, readHeader bool, calcImgRes bool) error {
-	if IsNamedPipe(i.Mode) {
+	mode := i.Mode
+	if IsSymlink(mode) {
+		if target, err := i.Fs.Stat(i.Path); err == nil {
+			mode = target.Mode()
+		}
+	}
+	if !mode.IsRegular() {
 		i.Type = "blob"
 		return nil
 	}
@@ -262,7 +264,7 @@ func (i *FileInfo) detectType(modify, saveContent, readHeader bool, calcImgRes b
 	case strings.HasSuffix(mimetype, "pdf"):
 		i.Type = "pdf"
 		return nil
-	case (strings.HasPrefix(mimetype, "text") || !isBinary(buffer)) && i.Size <= 10*1024*1024: // 10 MB
+	case (strings.HasPrefix(mimetype, "text") || !isBinary(buffer)) && i.Size <= MaxTextBytes:
 		i.Type = "text"
 
 		if !modify {
@@ -270,8 +272,7 @@ func (i *FileInfo) detectType(modify, saveContent, readHeader bool, calcImgRes b
 		}
 
 		if saveContent {
-			afs := &afero.Afero{Fs: i.Fs}
-			content, err := afs.ReadFile(i.Path)
+			content, err := i.ReadText()
 			if err != nil {
 				return err
 			}
@@ -287,7 +288,7 @@ func (i *FileInfo) detectType(modify, saveContent, readHeader bool, calcImgRes b
 }
 
 func calculateImageResolution(fSys afero.Fs, filePath string) (*ImageResolution, error) {
-	file, err := fSys.Open(filePath)
+	file, err := OpenRegularFile(fSys, filePath)
 	if err != nil {
 		return nil, err
 	}
@@ -309,7 +310,7 @@ func calculateImageResolution(fSys afero.Fs, filePath string) (*ImageResolution,
 }
 
 func (i *FileInfo) readFirstBytes() []byte {
-	reader, err := i.Fs.Open(i.Path)
+	reader, err := OpenRegularFile(i.Fs, i.Path)
 	if err != nil {
 		log.Print(err)
 		i.Type = "blob"
@@ -343,7 +344,7 @@ func (i *FileInfo) detectSubtitles() {
 		dir = i.currentDir
 	} else {
 		var err error
-		dir, err = afero.ReadDir(i.Fs, parentDir)
+		dir, err = readDir(i.Fs, parentDir)
 		if err != nil {
 			return
 		}
@@ -364,7 +365,7 @@ func (i *FileInfo) detectSubtitles() {
 }
 
 func (i *FileInfo) loadSubtitles(subsPath, baseName string, recursive bool) {
-	dir, err := afero.ReadDir(i.Fs, subsPath)
+	dir, err := readDir(i.Fs, subsPath)
 	if err == nil {
 		for _, f := range dir {
 			if isSubtitleMatch(f, "") {
@@ -443,7 +444,7 @@ func (i *FileInfo) readListing(checker rules.Checker, readHeader bool, calcImgRe
 			currentDir: dir,
 		}
 
-		if !file.IsDir && strings.HasPrefix(mime.TypeByExtension(file.Extension), "image/") && calcImgRes {
+		if file.Mode.IsRegular() && strings.HasPrefix(mime.TypeByExtension(file.Extension), "image/") && calcImgRes {
 			resolution, err := calculateImageResolution(file.Fs, file.Path)
 			if err != nil {
 				log.Printf("Error calculating resolution for image %s: %v", file.Path, err)
@@ -475,8 +476,14 @@ func (i *FileInfo) readListing(checker rules.Checker, readHeader bool, calcImgRe
 }
 
 func readDir(afs afero.Fs, dirname string) ([]os.FileInfo, error) {
-	dir, err := afero.ReadDir(afs, dirname)
+	file, err := OpenDirectory(afs, dirname)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := file.Readdir(-1)
+	_ = file.Close()
 	if err == nil {
+		sort.Slice(dir, func(i, j int) bool { return dir[i].Name() < dir[j].Name() })
 		return dir, nil
 	}
 
@@ -489,7 +496,7 @@ func readDir(afs afero.Fs, dirname string) ([]os.FileInfo, error) {
 }
 
 func readDirNames(afs afero.Fs, dirname string) ([]os.FileInfo, error) {
-	file, err := afs.Open(dirname)
+	file, err := OpenDirectory(afs, dirname)
 	if err != nil {
 		return nil, err
 	}

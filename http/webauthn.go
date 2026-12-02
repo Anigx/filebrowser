@@ -2,7 +2,6 @@ package fbhttp
 
 import (
 	"bytes"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -15,6 +14,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 
+	"github.com/filebrowser/filebrowser/v2/audit"
 	"github.com/filebrowser/filebrowser/v2/auth"
 	fberrors "github.com/filebrowser/filebrowser/v2/errors"
 	"github.com/filebrowser/filebrowser/v2/users"
@@ -80,11 +80,12 @@ type keyFinishRequest struct {
 }
 
 type keyStartResponse struct {
-	ID        string `json:"id"`
-	PublicKey any    `json:"publicKey"`
+	ID                 string `json:"id"`
+	PublicKey          any    `json:"publicKey"`
+	RequireSecurityKey *bool  `json:"requireSecurityKey,omitempty"`
 }
 
-func (a *securityKeyAuth) start(w http.ResponseWriter, r *http.Request, challenge keyChallenge, options any) (int, error) {
+func (a *securityKeyAuth) start(w http.ResponseWriter, r *http.Request, challenge keyChallenge, response keyStartResponse) (int, error) {
 	id, err := a.cache.put(challenge, auth.WebAuthnTimeout)
 	if errors.Is(err, errKeyChallengeCapacity) {
 		return http.StatusTooManyRequests, nil
@@ -92,7 +93,8 @@ func (a *securityKeyAuth) start(w http.ResponseWriter, r *http.Request, challeng
 	if err != nil {
 		return http.StatusInternalServerError, err
 	}
-	return renderJSON(w, r, keyStartResponse{ID: id, PublicKey: options})
+	response.ID = id
+	return renderJSON(w, r, response)
 }
 
 func (a *securityKeyAuth) beginAssertion(w http.ResponseWriter, r *http.Request, c keyChallenge, user webAuthnUser) (int, error) {
@@ -101,7 +103,35 @@ func (a *securityKeyAuth) beginAssertion(w http.ResponseWriter, r *http.Request,
 		return http.StatusForbidden, nil
 	}
 	c.session = *session
-	return a.start(w, r, c, options.Response)
+	return a.start(w, r, c, keyStartResponse{PublicKey: options.Response})
+}
+
+func (a *securityKeyAuth) beginDiscoverableAssertion(w http.ResponseWriter, r *http.Request, c keyChallenge) (int, error) {
+	options, session, err := a.wa.BeginDiscoverableLogin(webauthn.WithUserVerification(protocol.VerificationRequired))
+	if err != nil {
+		return http.StatusInternalServerError, nil
+	}
+	c.session = *session
+	return a.start(w, r, c, keyStartResponse{PublicKey: options.Response})
+}
+
+func (a *securityKeyAuth) loginMethod(w http.ResponseWriter, r *http.Request, _ *data) (int, error) {
+	var req struct {
+		Username string `json:"username"`
+	}
+	valid := decodeKeyRequest(w, r, &req) && req.Username != "" && len(req.Username) <= users.MaxSecurityKeyUsernameBytes
+	if !valid {
+		req.Username = ""
+	}
+	if !a.cache.allowLookup(r.RemoteAddr, req.Username) {
+		return http.StatusTooManyRequests, nil
+	}
+	if !valid {
+		return http.StatusBadRequest, nil
+	}
+	// Legacy clients read this field to decide whether to offer WebAuthn.
+	// Advertise the instance capability without looking up an account.
+	return renderJSON(w, r, map[string]string{"method": "securityKey"})
 }
 
 func (a *securityKeyAuth) loginStart(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
@@ -109,7 +139,10 @@ func (a *securityKeyAuth) loginStart(w http.ResponseWriter, r *http.Request, d *
 		Username  string `json:"username"`
 		ReCaptcha string `json:"recaptcha"`
 	}
-	if !decodeKeyRequest(w, r, &req) || req.Username == "" || len(req.Username) > users.MaxSecurityKeyUsernameBytes {
+	// The username remains accepted for older clients but is deliberately not
+	// looked up: login is discoverable, so the response cannot depend on an
+	// account or reveal whether one has enrolled keys.
+	if !decodeKeyRequest(w, r, &req) || len(req.Username) > users.MaxSecurityKeyUsernameBytes {
 		return http.StatusBadRequest, nil
 	}
 	provider, err := d.store.Auth.Get(auth.MethodJSONAuth)
@@ -123,25 +156,17 @@ func (a *securityKeyAuth) loginStart(w http.ResponseWriter, r *http.Request, d *
 	if valid, err := pwAuth.CheckReCaptcha(req.ReCaptcha); err != nil || !valid {
 		return http.StatusForbidden, nil
 	}
-	account, err := d.store.Users.Get(d.server.Root, d.server.FollowExternalSymlinks, req.Username)
-	if err != nil || !account.KeyOnly {
-		return http.StatusForbidden, nil
-	}
-	state, err := d.store.SecurityKeys.Get(account.ID)
-	if err != nil || state.Epoch != account.SessionVersion || len(state.Keys) == 0 {
-		return http.StatusForbidden, nil
-	}
-	c := keyChallenge{purpose: "login", actorID: account.ID, actorEpoch: state.Epoch}
-	return a.beginAssertion(w, r, c, webAuthnUser{account.Username, state})
+	c := keyChallenge{purpose: "login", peer: peerIP(r.RemoteAddr)}
+	return a.beginDiscoverableAssertion(w, r, c)
 }
 
 func (a *securityKeyAuth) assertion(d *data, c keyChallenge, raw []byte) (*users.User, bool) {
 	user, err := d.store.Users.Get(d.server.Root, d.server.FollowExternalSymlinks, c.actorID)
-	if err != nil || !user.KeyOnly || user.SessionVersion != c.actorEpoch {
+	if err != nil || !user.HasSecurityKeys || user.SessionVersion != c.actorEpoch {
 		return nil, false
 	}
 	state, err := d.store.SecurityKeys.Get(user.ID)
-	if err != nil || state.Epoch != c.actorEpoch {
+	if err != nil || state.Epoch != c.actorEpoch || len(state.Keys) == 0 {
 		return nil, false
 	}
 	parsed, err := protocol.ParseCredentialRequestResponseBytes(raw)
@@ -161,21 +186,59 @@ func (a *securityKeyAuth) assertion(d *data, c keyChallenge, raw []byte) (*users
 	return nil, false
 }
 
+// assertionDiscoverable resolves the account from the assertion's user handle.
+// Every failure is reported as false so the caller can return one uniform 403.
+func (a *securityKeyAuth) assertionDiscoverable(d *data, c keyChallenge, raw []byte) (*users.User, bool) {
+	parsed, err := protocol.ParseCredentialRequestResponseBytes(raw)
+	if err != nil || !a.matchesOrigin(parsed.Response.CollectedClientData.Origin) {
+		return nil, false
+	}
+	actorID, ok, err := d.store.SecurityKeys.FindByHandle(parsed.Response.UserHandle)
+	if err != nil || !ok {
+		return nil, false
+	}
+	user, err := d.store.Users.Get(d.server.Root, d.server.FollowExternalSymlinks, actorID)
+	if err != nil || !user.HasSecurityKeys {
+		return nil, false
+	}
+	state, err := d.store.SecurityKeys.Get(user.ID)
+	if err != nil || state.Epoch != user.SessionVersion || len(state.Keys) == 0 ||
+		!bytes.Equal(state.Handle, parsed.Response.UserHandle) {
+		return nil, false
+	}
+	handler := func(_, _ []byte) (webauthn.User, error) {
+		return webAuthnUser{user.Username, state}, nil
+	}
+	_, updated, err := a.wa.ValidatePasskeyLogin(handler, c.session, parsed)
+	if err != nil || updated == nil || updated.Authenticator.CloneWarning {
+		return nil, false
+	}
+	for _, key := range state.Keys {
+		if bytes.Equal(key.Credential.ID, updated.ID) {
+			err := d.store.SecurityKeys.UpdateCredential(user.ID, state.Epoch, key.Credential, *updated)
+			return user, err == nil
+		}
+	}
+	return nil, false
+}
+
 func (a *securityKeyAuth) loginFinish(tokenExpiry time.Duration) handleFunc {
 	return func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
 		var req keyFinishRequest
 		if !decodeKeyRequest(w, r, &req) {
-			return http.StatusBadRequest, nil
+			return http.StatusForbidden, nil
 		}
 		c, ok := a.cache.take(req.ID, func(c keyChallenge) bool { return c.purpose == "login" })
 		if !ok {
 			return http.StatusForbidden, nil
 		}
-		account, ok := a.assertion(d, c, req.Credential)
+		account, ok := a.assertionDiscoverable(d, c, req.Credential)
 		if !ok {
 			return http.StatusForbidden, nil
 		}
-		return printToken(w, d, account, tokenExpiry, "")
+		status, err := printToken(w, d, account, tokenExpiry, "")
+		d.recordEntry(r, audit.Entry{Action: audit.ActionLogin, Success: status == 0 && err == nil}, account)
+		return status, err
 	}
 }
 
@@ -187,13 +250,13 @@ type keyAction struct {
 
 func keyOperationAllowed(user *users.User, op keyAction) bool {
 	switch op.Action {
-	case "create-user":
+	case "create-user", "update-settings":
 		return op.TargetID == 0 && op.KeyID == "" && user.Perm.Admin
-	case "delete-user", "update-user":
+	case "delete-user", "update-user", "update-key-requirement":
 		return op.TargetID != 0 && op.KeyID == "" && (op.TargetID == user.ID || user.Perm.Admin)
 	case "add-key":
 		return op.TargetID == user.ID && op.KeyID == ""
-	case "reset-keys":
+	case "reset-keys", "set-fallback-password":
 		return op.TargetID != 0 && op.KeyID == "" && (op.TargetID == user.ID || user.Perm.Admin)
 	case "remove-key":
 		return op.TargetID != 0 && op.KeyID != "" && (op.TargetID == user.ID || user.Perm.Admin)
@@ -215,7 +278,7 @@ func (a *securityKeyAuth) verifyStart(w http.ResponseWriter, r *http.Request, d 
 	if !decodeKeyRequest(w, r, &op) || len(op.KeyID) > 2048 {
 		return http.StatusBadRequest, nil
 	}
-	if !d.user.KeyOnly || !keyOperationAllowed(d.user, op) {
+	if !d.user.HasSecurityKeys || !keyOperationAllowed(d.user, op) {
 		return http.StatusForbidden, nil
 	}
 	state, err := d.store.SecurityKeys.Get(d.user.ID)
@@ -269,7 +332,7 @@ func (a *securityKeyAuth) verifyFinish(w http.ResponseWriter, r *http.Request, d
 }
 
 func (a *securityKeyAuth) fresh(d *data, op keyAction, epoch uint64, password, proof string) bool {
-	if !d.user.KeyOnly {
+	if !d.user.HasSecurityKeys {
 		return users.CheckPwd(password, d.user.Password)
 	}
 	if a == nil || !keyOperationAllowed(d.user, op) {
@@ -302,18 +365,22 @@ func (a *securityKeyAuth) registerStart(w http.ResponseWriter, r *http.Request, 
 	if err != nil {
 		return http.StatusInternalServerError, err
 	}
-	if state.Epoch != d.user.SessionVersion || d.user.LockPassword && !d.user.KeyOnly ||
+	if state.Epoch != d.user.SessionVersion || d.user.LockPassword && !d.user.HasSecurityKeys ||
 		!a.fresh(d, keyAction{Action: "add-key", TargetID: d.user.ID}, state.Epoch, req.CurrentPassword, req.Proof) {
 		return http.StatusForbidden, nil
 	}
 	if len(state.Keys) >= users.MaxSecurityKeys {
 		return http.StatusBadRequest, nil
 	}
-	if len(state.Handle) == 0 {
-		state.Handle = make([]byte, 32)
-		if _, err := rand.Read(state.Handle); err != nil {
+	// Keep the account's valid random handle so earlier registrations stay
+	// resolvable. Only a missing handle or one derived by an earlier release
+	// creates a new random handle.
+	if !users.AcceptsStoredSecurityHandle(d.user.ID, state.Handle) {
+		handle, err := users.NewSecurityHandle()
+		if err != nil {
 			return http.StatusInternalServerError, err
 		}
+		state.Handle = handle
 	}
 	excluded := make([]protocol.CredentialDescriptor, 0, len(state.Keys))
 	for _, key := range state.Keys {
@@ -325,7 +392,8 @@ func (a *securityKeyAuth) registerStart(w http.ResponseWriter, r *http.Request, 
 	}
 	c := keyChallenge{purpose: "register", actorID: d.user.ID, actorEpoch: state.Epoch,
 		sessionID: d.sessionID, label: label, session: *session, handle: state.Handle}
-	return a.start(w, r, c, options.Response)
+	requireKey := len(state.Keys) == 0 || state.RequiresSecurityKey()
+	return a.start(w, r, c, keyStartResponse{PublicKey: options.Response, RequireSecurityKey: &requireKey})
 }
 
 func (a *securityKeyAuth) registerFinish(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
@@ -378,7 +446,11 @@ func (a *securityKeyAuth) list(w http.ResponseWriter, r *http.Request, d *data) 
 	for _, key := range state.Keys {
 		result = append(result, keySummary{base64.RawURLEncoding.EncodeToString(key.Credential.ID), key.Label, key.CreatedAt})
 	}
-	return renderJSON(w, r, map[string][]keySummary{"keys": result})
+	return renderJSON(w, r, struct {
+		Keys               []keySummary `json:"keys"`
+		PasswordFallback   bool         `json:"passwordFallback"`
+		RequireSecurityKey bool         `json:"requireSecurityKey"`
+	}{result, state.PasswordFallback, state.RequiresSecurityKey()})
 }
 
 func (a *securityKeyAuth) remove(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
@@ -409,9 +481,11 @@ func (a *securityKeyAuth) remove(w http.ResponseWriter, r *http.Request, d *data
 	var passwordHash string
 	var removeID []byte
 	if req.KeyID == "" {
-		passwordHash, err = users.NewPasswordAfterKeyRemoval(req.NewPassword, state.RetiredHash, d.settings.MinimumPasswordLength)
-		if err != nil {
-			return http.StatusBadRequest, err
+		if !state.PasswordFallback || req.NewPassword != "" {
+			passwordHash, err = users.NewPasswordAfterKeyRemoval(req.NewPassword, state.RetiredHash, d.settings.MinimumPasswordLength)
+			if err != nil {
+				return http.StatusBadRequest, err
+			}
 		}
 	} else {
 		removeID, err = base64.RawURLEncoding.DecodeString(req.KeyID)
@@ -424,7 +498,9 @@ func (a *securityKeyAuth) remove(w http.ResponseWriter, r *http.Request, d *data
 			if target == d.user.ID && current.LockPassword {
 				return fberrors.ErrPermissionDenied
 			}
-			current.Password = passwordHash
+			if passwordHash != "" {
+				current.Password = passwordHash
+			}
 			state.Keys = nil
 			return nil
 		}
@@ -438,6 +514,9 @@ func (a *securityKeyAuth) remove(w http.ResponseWriter, r *http.Request, d *data
 	})
 	if err != nil {
 		return securityKeyChangeError(err)
+	}
+	if req.KeyID == "" {
+		d.recordEntry(r, audit.Entry{Action: audit.ActionUserUpdate, Path: r.URL.Path, Destination: "reset-security-keys", Success: true}, d.user)
 	}
 	return http.StatusNoContent, nil
 }
@@ -454,4 +533,51 @@ func securityKeyChangeError(err error) (int, error) {
 		return http.StatusBadRequest, nil
 	}
 	return http.StatusInternalServerError, err
+}
+
+func (a *securityKeyAuth) setFallbackPassword(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
+	var req struct {
+		NewPassword string `json:"newPassword"`
+		Proof       string `json:"proof"`
+	}
+	if !decodeKeyRequest(w, r, &req) {
+		return http.StatusBadRequest, nil
+	}
+	target := d.raw.(uint)
+	op := keyAction{Action: "set-fallback-password", TargetID: target}
+	if !d.user.HasSecurityKeys || !keyOperationAllowed(d.user, op) {
+		return http.StatusForbidden, nil
+	}
+	state, err := d.store.SecurityKeys.Get(target)
+	if err != nil {
+		return errToStatus(err), err
+	}
+	proof, ok := a.cache.take(req.Proof, func(c keyChallenge) bool {
+		return matchKeyActor(d, c, "proof") && c.action == op.Action && c.targetID == target && c.keyID == ""
+	})
+	if !ok {
+		return http.StatusForbidden, nil
+	}
+	if proof.targetEpoch != state.Epoch {
+		return http.StatusConflict, nil
+	}
+	if len(state.Keys) == 0 || req.NewPassword == "" {
+		return http.StatusBadRequest, nil
+	}
+	hash, err := users.NewPasswordAfterKeyRemoval(req.NewPassword, state.RetiredHash, d.settings.MinimumPasswordLength)
+	if err != nil {
+		return http.StatusBadRequest, err
+	}
+	err = d.store.SecurityKeys.ChangeApproved(accountWriteApproval(d, proof.targetEpoch), target, func(user *users.User, state *users.SecurityState) error {
+		if target == d.user.ID && user.LockPassword {
+			return fberrors.ErrPermissionDenied
+		}
+		user.Password = hash
+		state.PasswordFallback = true
+		return nil
+	})
+	if err != nil {
+		return securityKeyChangeError(err)
+	}
+	return http.StatusNoContent, nil
 }

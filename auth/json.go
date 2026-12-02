@@ -2,6 +2,7 @@ package auth
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"os"
@@ -13,6 +14,8 @@ import (
 
 // MethodJSONAuth is used to identify json auth.
 const MethodJSONAuth settings.AuthMethod = "json"
+
+var ErrLoginRateLimited = errors.New("too many login attempts")
 
 // dummyHash is used to prevent user enumeration timing attacks.
 // It MUST be a valid bcrypt hash.
@@ -31,14 +34,21 @@ type JSONAuth struct {
 
 // Auth authenticates the user via a json in content body.
 func (a JSONAuth) Auth(r *http.Request, usr users.Store, _ *settings.Settings, srv *settings.Server) (*users.User, error) {
+	return a.AuthWithRateLimit(r, usr, srv, nil)
+}
+
+// AuthWithRateLimit checks the same decoded username used for authentication
+// before contacting reCAPTCHA or comparing a password.
+func (a JSONAuth) AuthWithRateLimit(r *http.Request, usr users.Store, srv *settings.Server, allow func(string) bool) (*users.User, error) {
 	var cred jsonCred
-
-	if r.Body == nil {
-		return nil, os.ErrPermission
+	valid := r.Body != nil && json.NewDecoder(r.Body).Decode(&cred) == nil
+	if !valid {
+		cred.Username = ""
 	}
-
-	err := json.NewDecoder(r.Body).Decode(&cred)
-	if err != nil {
+	if allow != nil && !allow(cred.Username) {
+		return nil, ErrLoginRateLimited
+	}
+	if !valid {
 		return nil, os.ErrPermission
 	}
 
@@ -53,8 +63,10 @@ func (a JSONAuth) Auth(r *http.Request, usr users.Store, _ *settings.Settings, s
 
 	u, err := usr.Get(srv.Root, srv.FollowExternalSymlinks, cred.Username)
 
+	// Do the same bcrypt work for missing accounts and blocked password logins.
+	passwordAllowed := err == nil && !u.KeyOnly && !u.RequireSecurityKey
 	hash := dummyHash
-	if err == nil && !u.KeyOnly {
+	if passwordAllowed {
 		hash = u.Password
 	}
 
@@ -62,7 +74,7 @@ func (a JSONAuth) Auth(r *http.Request, usr users.Store, _ *settings.Settings, s
 		return nil, os.ErrPermission
 	}
 
-	if err != nil || u.KeyOnly {
+	if !passwordAllowed {
 		return nil, os.ErrPermission
 	}
 

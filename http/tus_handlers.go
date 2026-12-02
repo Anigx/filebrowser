@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/filebrowser/filebrowser/v2/audit"
 	"github.com/filebrowser/filebrowser/v2/files"
 	"github.com/spf13/afero"
 )
@@ -64,20 +65,20 @@ func keepUploadActive(cache UploadCache, filePath string) func() {
 
 func tusPostHandler(cache UploadCache) handleFunc {
 	return withUser(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
-		return withUploadLease(r.Context(), cache, func() (int, error) {
-			return tusPostUpload(w, r, d, cache)
+		return withUploadLease(r.Context(), d.server.Root, cache, func(check uploadFence) (int, error) {
+			return tusPostUpload(w, r, d, cache, check)
 		})
 	})
 }
 
-func tusPostUpload(w http.ResponseWriter, r *http.Request, d *data, cache UploadCache) (int, error) {
+func tusPostUpload(w http.ResponseWriter, r *http.Request, d *data, cache UploadCache, check uploadFence) (int, error) {
 	if !d.user.Perm.Create || !d.Check(r.URL.Path) {
 		return http.StatusForbidden, nil
 	}
 
 	file, err := files.NewFileInfo(&files.FileOptions{
 		Fs:         d.user.Fs,
-		Path:       r.URL.Path,
+		Path:       slashClean(r.URL.Path),
 		Modify:     d.user.Perm.Modify,
 		Expand:     false,
 		ReadHeader: d.server.TypeDetectionByHeader,
@@ -85,8 +86,11 @@ func tusPostUpload(w http.ResponseWriter, r *http.Request, d *data, cache Upload
 	})
 	switch {
 	case errors.Is(err, afero.ErrFileNotFound):
-		dirPath := filepath.Dir(r.URL.Path)
+		dirPath := filepath.Dir(slashClean(r.URL.Path))
 		if _, statErr := d.user.Fs.Stat(dirPath); os.IsNotExist(statErr) {
+			if err := check(); err != nil {
+				return http.StatusConflict, err
+			}
 			if mkdirErr := d.user.Fs.MkdirAll(dirPath, d.settings.DirMode); mkdirErr != nil {
 				return http.StatusInternalServerError, err
 			}
@@ -116,7 +120,10 @@ func tusPostUpload(w http.ResponseWriter, r *http.Request, d *data, cache Upload
 		fileFlags |= os.O_TRUNC
 	}
 
-	openFile, err := d.user.Fs.OpenFile(r.URL.Path, fileFlags, d.settings.FileMode)
+	if err := check(); err != nil {
+		return http.StatusConflict, err
+	}
+	openFile, err := d.user.Fs.OpenFile(slashClean(r.URL.Path), fileFlags, d.settings.FileMode)
 	if err != nil {
 		return errToStatus(err), err
 	}
@@ -124,7 +131,7 @@ func tusPostUpload(w http.ResponseWriter, r *http.Request, d *data, cache Upload
 
 	file, err = files.NewFileInfo(&files.FileOptions{
 		Fs:         d.user.Fs,
-		Path:       r.URL.Path,
+		Path:       slashClean(r.URL.Path),
 		Modify:     d.user.Perm.Modify,
 		Expand:     false,
 		ReadHeader: false,
@@ -143,9 +150,12 @@ func tusPostUpload(w http.ResponseWriter, r *http.Request, d *data, cache Upload
 	// Enables the user to utilize the PATCH endpoint for uploading file data.
 	// The removal callback deletes an abandoned upload through the user's
 	// scoped filesystem, so eviction cannot follow a symlink out of scope.
-	uploadPath := r.URL.Path
+	uploadPath := slashClean(r.URL.Path)
 	objectID, err := uploadObjectID(file)
 	if err != nil {
+		return http.StatusConflict, err
+	}
+	if err := check(); err != nil {
 		return http.StatusConflict, err
 	}
 	cache.Register(file.RealPath(), uploadLength, objectID, func() error {
@@ -170,7 +180,7 @@ func tusHeadHandler(cache UploadCache) handleFunc {
 
 		file, err := files.NewFileInfo(&files.FileOptions{
 			Fs:         d.user.Fs,
-			Path:       r.URL.Path,
+			Path:       slashClean(r.URL.Path),
 			Modify:     d.user.Perm.Modify,
 			Expand:     false,
 			ReadHeader: d.server.TypeDetectionByHeader,
@@ -186,7 +196,6 @@ func tusHeadHandler(cache UploadCache) handleFunc {
 		}
 		objectID, err := uploadObjectID(file)
 		if err != nil || objectID != entry.objectID {
-			cache.Complete(file.RealPath())
 			return http.StatusNotFound, nil
 		}
 
@@ -199,8 +208,8 @@ func tusHeadHandler(cache UploadCache) handleFunc {
 
 func tusPatchHandler(cache UploadCache) handleFunc {
 	return withUser(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
-		status, err := withUploadLease(r.Context(), cache, func() (int, error) {
-			return tusPatchUpload(w, r, d, cache)
+		status, err := withUploadLease(r.Context(), d.server.Root, cache, func(check uploadFence) (int, error) {
+			return tusPatchUpload(w, r, d, cache, check)
 		})
 		// A rejected chunk is still a chunk the client is streaming: read what is
 		// left of it so the answer reaches the client on a connection that stays
@@ -208,11 +217,29 @@ func tusPatchHandler(cache UploadCache) handleFunc {
 		if status >= 400 {
 			drainRequestBody(r)
 		}
+		if errors.Is(err, errUploadLeaseLost) {
+			http.Error(w, errUploadLeaseLost.Error(), http.StatusConflict)
+			return 0, err
+		}
 		return status, err
 	})
 }
 
-func tusPatchUpload(w http.ResponseWriter, r *http.Request, d *data, cache UploadCache) (int, error) {
+// A wrapper without ReadFrom prevents io.Copy from bypassing the check at the
+// sink. Check after reading from the network and immediately before each write.
+type fencedUploadWriter struct {
+	file  io.Writer
+	check uploadFence
+}
+
+func (w fencedUploadWriter) Write(p []byte) (int, error) {
+	if err := w.check(); err != nil {
+		return 0, err
+	}
+	return w.file.Write(p)
+}
+
+func tusPatchUpload(w http.ResponseWriter, r *http.Request, d *data, cache UploadCache, check uploadFence) (int, error) {
 	if !d.user.Perm.Create || !d.Check(r.URL.Path) {
 		return http.StatusForbidden, nil
 	}
@@ -230,7 +257,7 @@ func tusPatchUpload(w http.ResponseWriter, r *http.Request, d *data, cache Uploa
 
 	file, err := files.NewFileInfo(&files.FileOptions{
 		Fs:         d.user.Fs,
-		Path:       r.URL.Path,
+		Path:       slashClean(r.URL.Path),
 		Modify:     d.user.Perm.Modify,
 		Expand:     false,
 		ReadHeader: d.server.TypeDetectionByHeader,
@@ -250,6 +277,9 @@ func tusPatchUpload(w http.ResponseWriter, r *http.Request, d *data, cache Uploa
 	}
 	objectID, err := uploadObjectID(file)
 	if err != nil || objectID != entry.objectID {
+		if err := check(); err != nil {
+			return http.StatusConflict, err
+		}
 		cache.Complete(file.RealPath())
 		return http.StatusNotFound, nil
 	}
@@ -274,7 +304,10 @@ func tusPatchUpload(w http.ResponseWriter, r *http.Request, d *data, cache Uploa
 		)
 	}
 
-	openFile, err := d.user.Fs.OpenFile(r.URL.Path, os.O_WRONLY|os.O_APPEND, d.settings.FileMode)
+	if err := check(); err != nil {
+		return http.StatusConflict, err
+	}
+	openFile, err := d.user.Fs.OpenFile(slashClean(r.URL.Path), os.O_WRONLY|os.O_APPEND, d.settings.FileMode)
 	if err != nil {
 		return http.StatusInternalServerError, fmt.Errorf("could not open file: %w", err)
 	}
@@ -289,33 +322,53 @@ func tusPatchUpload(w http.ResponseWriter, r *http.Request, d *data, cache Uploa
 	// here would run before the caller gets to drain a rejected chunk, so every
 	// status raised below this point would still cost the connection.
 	//
-	// Enforce the declared Upload-Length: never write more than the bytes
-	// still expected for this upload. Reading one byte past the remainder
-	// lets an over-length body be detected and rejected. Without this bound a
-	// PATCH could stream arbitrary data to disk regardless of the length the
-	// client declared when the upload was created.
+	// Enforce the declared Upload-Length and the per-request cap. Probe for an
+	// extra byte separately so lease loss cannot leave an over-length file.
 	remaining := uploadLength - uploadOffset
 	chunkLimit := remaining
 	if chunkLimit > maxTusPatchBytes {
 		chunkLimit = maxTusPatchBytes
 	}
-	bytesWritten, err := io.Copy(openFile, io.LimitReader(r.Body, chunkLimit+1))
+	writer := fencedUploadWriter{file: openFile, check: check}
+	bytesWritten, err := io.CopyBuffer(writer, io.LimitReader(r.Body, chunkLimit), make([]byte, 256<<10))
 	if err != nil {
+		// The storage lock is still held here, so a successor cannot be writing
+		// yet. Drop the unacknowledged prefix so a retry starts at uploadOffset
+		// instead of at a partial chunk the client never saw acknowledged.
+		if truncErr := openFile.Truncate(uploadOffset); truncErr != nil {
+			return http.StatusInternalServerError, fmt.Errorf("could not truncate file after failed write: %w", truncErr)
+		}
+		if errors.Is(err, errUploadLeaseLost) {
+			return http.StatusConflict, err
+		}
 		return http.StatusInternalServerError, fmt.Errorf("could not write to file: %w", err)
 	}
-	if bytesWritten > chunkLimit {
-		// The client sent more than this request may carry; roll this chunk back
-		// so the file stays consistent with the tracked offset.
-		if truncErr := openFile.Truncate(uploadOffset); truncErr != nil {
-			return http.StatusInternalServerError, fmt.Errorf("could not truncate file: %w", truncErr)
+	if bytesWritten == chunkLimit {
+		var extra [1]byte
+		n, readErr := io.ReadFull(r.Body, extra[:])
+		if n != 0 {
+			// Roll back the rejected chunk while the storage lock still excludes
+			// successors, even if the request lost its Redis lease during the read.
+			if truncErr := openFile.Truncate(uploadOffset); truncErr != nil {
+				return http.StatusInternalServerError, fmt.Errorf("could not truncate file: %w", truncErr)
+			}
+			return http.StatusRequestEntityTooLarge, fmt.Errorf("upload chunk exceeds allowed limit of %d bytes", chunkLimit)
 		}
-		return http.StatusRequestEntityTooLarge, fmt.Errorf("upload chunk exceeds allowed limit of %d bytes", chunkLimit)
+		if !errors.Is(readErr, io.EOF) {
+			return http.StatusInternalServerError, fmt.Errorf("could not read upload body: %w", readErr)
+		}
 	}
 
+	if err := check(); err != nil {
+		return http.StatusConflict, err
+	}
 	// Sync the file to ensure all data is written to storage
 	// to prevent file corruption.
 	if err := openFile.Sync(); err != nil {
 		return http.StatusInternalServerError, fmt.Errorf("could not sync file: %w", err)
+	}
+	if err := check(); err != nil {
+		return http.StatusConflict, err
 	}
 
 	newOffset := uploadOffset + bytesWritten
@@ -323,7 +376,15 @@ func tusPatchUpload(w http.ResponseWriter, r *http.Request, d *data, cache Uploa
 
 	if newOffset >= uploadLength {
 		cache.Complete(file.RealPath())
-		_ = d.RunHook(func() error { return nil }, "upload", r.URL.Path, "", d.user)
+		if err := d.RunHook(func() error { return nil }, "upload", r.URL.Path, "", d.user); err != nil {
+			log.Printf("completed TUS upload hook failed: %v", err)
+		}
+		d.recordEntry(r, audit.Entry{
+			Action:  audit.ActionUpload,
+			Path:    slashClean(r.URL.Path),
+			Size:    int64Ptr(uploadLength),
+			Success: true,
+		}, d.user)
 	}
 
 	return http.StatusNoContent, nil
@@ -331,20 +392,20 @@ func tusPatchUpload(w http.ResponseWriter, r *http.Request, d *data, cache Uploa
 
 func tusDeleteHandler(cache UploadCache) handleFunc {
 	return withUser(func(_ http.ResponseWriter, r *http.Request, d *data) (int, error) {
-		return withUploadLease(r.Context(), cache, func() (int, error) {
-			return tusDeleteUpload(r, d, cache)
+		return withUploadLease(r.Context(), d.server.Root, cache, func(check uploadFence) (int, error) {
+			return tusDeleteUpload(r, d, cache, check)
 		})
 	})
 }
 
-func tusDeleteUpload(r *http.Request, d *data, cache UploadCache) (int, error) {
+func tusDeleteUpload(r *http.Request, d *data, cache UploadCache, check uploadFence) (int, error) {
 	if r.URL.Path == "/" || !d.user.Perm.Delete {
 		return http.StatusForbidden, nil
 	}
 
 	file, err := files.NewFileInfo(&files.FileOptions{
 		Fs:         d.user.Fs,
-		Path:       r.URL.Path,
+		Path:       slashClean(r.URL.Path),
 		Modify:     d.user.Perm.Modify,
 		Expand:     false,
 		ReadHeader: d.server.TypeDetectionByHeader,
@@ -363,38 +424,48 @@ func tusDeleteUpload(r *http.Request, d *data, cache UploadCache) (int, error) {
 		return http.StatusNotFound, err
 	}
 	objectID, err := uploadObjectID(file)
+	if leaseErr := check(); leaseErr != nil {
+		return http.StatusConflict, leaseErr
+	}
 	if err != nil || objectID != entry.objectID {
 		cache.Complete(file.RealPath())
 		return http.StatusNotFound, nil
 	}
 
-	err = d.user.Fs.RemoveAll(r.URL.Path)
+	err = mutateRevokingShares(d, file.Path, func() error {
+		return d.user.Fs.RemoveAll(slashClean(r.URL.Path))
+	})
 	if err != nil {
 		return errToStatus(err), err
 	}
 
 	cache.Complete(file.RealPath())
-	if err = d.store.Share.DeleteWithPathPrefix(file.Path, d.user.ID); err != nil {
-		log.Printf("WARNING: Error(s) occurred while deleting associated shares with file: %s", err)
-	}
+	d.recordEntry(r, audit.Entry{
+		Action:  audit.ActionDelete,
+		Path:    slashClean(r.URL.Path),
+		Success: true,
+	}, d.user)
 
 	return http.StatusNoContent, nil
 }
 
-func withUploadLease(ctx context.Context, cache UploadCache, fn func() (int, error)) (int, error) {
+func withUploadLease(ctx context.Context, root string, cache UploadCache, fn func(uploadFence) (int, error)) (int, error) {
 	status := http.StatusInternalServerError
 	var handlerErr error
-	err := cache.WithLease(ctx, func() error {
-		status, handlerErr = fn()
-		return nil
+	err := cache.WithLease(ctx, root, func(check uploadFence) error {
+		if err := check(); err != nil {
+			return err
+		}
+		status, handlerErr = fn(check)
+		return handlerErr
 	})
-	if err == nil {
-		return status, handlerErr
-	}
 	if errors.Is(err, errUploadLeaseHeld) {
 		return http.StatusConflict, nil
 	}
-	return http.StatusInternalServerError, err
+	if errors.Is(err, errUploadLeaseLost) {
+		return http.StatusConflict, err
+	}
+	return status, err
 }
 
 func getUploadLength(r *http.Request) (int64, error) {

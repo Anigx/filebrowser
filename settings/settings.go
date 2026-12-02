@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/filebrowser/filebrowser/v2/execgate"
 	"github.com/filebrowser/filebrowser/v2/rules"
 )
 
@@ -49,6 +50,9 @@ type ExecutionSandbox struct {
 func (s ExecutionSandbox) Validate() error {
 	if !s.Enabled {
 		return nil
+	}
+	if !execgate.Available {
+		return execgate.ErrUnavailable
 	}
 	if len(s.Command) < 2 || !filepath.IsAbs(s.Command[0]) || s.Command[len(s.Command)-1] != "--" {
 		return fmt.Errorf("execution sandbox requires an absolute launcher command ending with --")
@@ -142,9 +146,8 @@ type Server struct {
 	TokenExpirationTime    string   `json:"tokenExpirationTime"`
 	FollowExternalSymlinks bool     `json:"followExternalSymlinks"`
 
-	// CaseInsensitiveFs is detected from Root at startup rather than
-	// configured, and tells the rule checker to match paths case-insensitively.
-	// It is never persisted.
+	// CaseInsensitiveFs is detected from Root at startup for share revocation.
+	// Rule checks determine case sensitivity per path. This is never persisted.
 	CaseInsensitiveFs bool `json:"-"`
 }
 

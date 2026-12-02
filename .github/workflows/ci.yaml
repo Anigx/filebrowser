@@ -72,6 +72,18 @@ jobs:
       - run: go test --race ./...
       - run: go vet ./...
 
+  exec-sandbox:
+    name: Exec Sandbox Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.26.x"
+      - run: go build -tags exec_sandbox ./...
+      - run: go test --race -tags exec_sandbox ./...
+      - run: go vet -tags exec_sandbox ./...
+
   build:
     name: Build
     runs-on: ubuntu-latest
@@ -97,10 +109,15 @@ jobs:
   acceptance:
     name: Deployment and browser acceptance
     needs: [build]
-    if: github.repository == 'Anigx/filebrowser' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: >-
+      github.repository == 'Anigx/filebrowser' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
       - uses: actions/setup-go@v6
         with:
           go-version: '1.26'
@@ -122,19 +139,33 @@ jobs:
           pnpm --dir frontend install --frozen-lockfile
           pnpm --dir frontend run build
           go build -o "$RUNNER_TEMP/filebrowser" .
-      - name: Verify security-key login
+      - name: Build pre-fallback version for database upgrade test
         run: |
-          QA_FILEBROWSER_BIN="$RUNNER_TEMP/filebrowser" python tests/e2e/security_key.py
-          QA_BASE_PATH='' QA_FILEBROWSER_BIN="$RUNNER_TEMP/filebrowser" python tests/e2e/security_key.py
+          mkdir "$RUNNER_TEMP/filebrowser-legacy-source"
+          # Last commit before the account model changed; include its own UI.
+          git archive f1855913f7842e4b3d7b5186a81a8c321bce64e1 | tar -x -C "$RUNNER_TEMP/filebrowser-legacy-source"
+          cd "$RUNNER_TEMP/filebrowser-legacy-source/frontend"
+          pnpm install --frozen-lockfile
+          pnpm run build
+          cd ..
+          go build -o "$RUNNER_TEMP/filebrowser-legacy" .
+      - name: Verify security-key login
+        env:
+          QA_FILEBROWSER_BIN: ${{ runner.temp }}/filebrowser
+          QA_LEGACY_FILEBROWSER_BIN: ${{ runner.temp }}/filebrowser-legacy
+        run: |
+          python tests/e2e/security_key.py
+          QA_BASE_PATH='' python tests/e2e/security_key.py
       - name: Verify disposable deployment and restore
         env:
           FILEBROWSER_IMAGE: filebrowser-acceptance:${{ github.sha }}
-          FB_WEBAUTHN_ORIGIN: "http://localhost:8000"
+          QA_BASE_URL: "http://localhost:8000"
           QA_CONTAINER: filebrowser-ci-filebrowser-1
           QA_CHROMIUM: ""
           QA_ROTATE_DURING_UPLOAD: "1"
         run: |
           set -ex
+          export FB_WEBAUTHN_ORIGIN="$QA_BASE_URL"
           docker compose --env-file .env.example config --quiet
           docker build --build-arg COMMIT_SHA="$(git rev-parse --short HEAD)" \
             --build-arg VERSION=ci -t "$FILEBROWSER_IMAGE" .
@@ -148,13 +179,13 @@ jobs:
           sudo install -d -o 1000 -g 1000 -m 0750 srv
           trap 'docker compose -p filebrowser-ci down --volumes' EXIT
           docker compose -p filebrowser-ci up -d --wait
-          curl --fail --silent --show-error http://localhost:8000/ | grep -Fq '"WebAuthn":true'
+          curl --fail --silent --show-error "$QA_BASE_URL/" | grep -Fq '"WebAuthn":true'
           python tests/e2e/browser_smoke.py
           python tests/e2e/auth_tabs.py
 
   release:
     name: Release
-    needs: [lint-frontend, test-frontend, lint-backend, test, build, acceptance]
+    needs: [lint-frontend, test-frontend, lint-backend, test, exec-sandbox, build, acceptance]
     if: github.repository == 'Anigx/filebrowser' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
@@ -163,27 +194,13 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@v6
-        with:
-          go-version: '1.26'
-      - uses: pnpm/action-setup@v6
-        with:
-          package_json_file: "frontend/package.json"
-      - uses: actions/setup-node@v6
-        with:
-          node-version: "24.x"
-          cache: "pnpm"
-          cache-dependency-path: "frontend/pnpm-lock.yaml"
-      - name: Install Task
-        uses: go-task/setup-task@v2
-      - run: task build:frontend
-      - name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@v7
-        with:
-          version: v2.20.3
-          args: release --clean
+          persist-credentials: false
+      - name: Create release record for the Docker package
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-
-
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version=$(sh docker/package-release.sh validate-tag "$RELEASE_TAG")
+          gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" \
+            --notes "Container package: \`ghcr.io/anigx/filebrowser:$version\`. Published separately after both platform images pass package acceptance."

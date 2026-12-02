@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -15,64 +14,36 @@ import (
 	"strings"
 	"time"
 
+	"github.com/filebrowser/filebrowser/v2/audit"
 	fberrors "github.com/filebrowser/filebrowser/v2/errors"
+	"github.com/filebrowser/filebrowser/v2/execgate"
 	"github.com/filebrowser/filebrowser/v2/files"
 	"github.com/filebrowser/filebrowser/v2/fileutils"
 	"github.com/shirou/gopsutil/v4/disk"
 	"github.com/spf13/afero"
 )
 
-const maxTextEncodingBytes = 10 << 20 // 10 MiB
-
-// openRegularFile verifies the object immediately before and after opening it.
-// The second check closes the stat/open race in which a regular file is swapped
-// for a device, FIFO, or directory after FileInfo has classified it. Readers
-// that buffer or parse content must never consume special files.
-func openRegularFile(file *files.FileInfo) (afero.File, error) {
-	info, err := file.Fs.Stat(file.Path)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("refusing non-regular file: %w", fberrors.ErrInvalidRequestParams)
-	}
-
-	fd, err := file.Fs.Open(file.Path)
-	if err != nil {
-		return nil, err
-	}
-	info, err = fd.Stat()
-	if err != nil {
-		_ = fd.Close()
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		_ = fd.Close()
-		return nil, fmt.Errorf("refusing non-regular file: %w", fberrors.ErrInvalidRequestParams)
-	}
-	return fd, nil
-}
-
 var resourceGetHandler = withUser(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
+	encoded := r.Header.Get("X-Encoding") == "true"
+	checksum := r.URL.Query().Get("checksum")
 	file, err := files.NewFileInfo(&files.FileOptions{
 		Fs:         d.user.Fs,
-		Path:       r.URL.Path,
+		Path:       slashClean(r.URL.Path),
 		Modify:     d.user.Perm.Modify,
 		Expand:     true,
 		ReadHeader: d.server.TypeDetectionByHeader,
 		Checker:    d,
-		Content:    d.user.Perm.Download,
+		Content:    d.user.Perm.Download && !encoded && checksum == "",
 	})
 	if err != nil {
 		return errToStatus(err), err
 	}
 
-	encoding := r.Header.Get("X-Encoding")
 	if file.IsDir {
 		file.Sorting = d.user.Sorting
 		file.ApplySort()
 		return renderJSON(w, r, file)
-	} else if encoding == "true" {
+	} else if encoded {
 		if !d.user.Perm.Download {
 			return http.StatusAccepted, nil
 		}
@@ -80,27 +51,18 @@ var resourceGetHandler = withUser(func(w http.ResponseWriter, r *http.Request, d
 			return renderJSON(w, r, file)
 		}
 
-		f, err := openRegularFile(file)
+		content, err := file.ReadText()
 		if err != nil {
 			return errToStatus(err), err
-		}
-		defer f.Close()
-
-		data, err := io.ReadAll(io.LimitReader(f, maxTextEncodingBytes+1))
-		if err != nil {
-			return http.StatusInternalServerError, err
-		}
-		if len(data) > maxTextEncodingBytes {
-			return http.StatusRequestEntityTooLarge, nil
 		}
 
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.WriteHeader(http.StatusOK)
-		_, err = w.Write(data)
+		_, err = w.Write(content)
 		return 0, err
 	}
 
-	if checksum := r.URL.Query().Get("checksum"); checksum != "" {
+	if checksum != "" {
 		if !d.user.Perm.Download {
 			return http.StatusAccepted, nil
 		}
@@ -109,11 +71,8 @@ var resourceGetHandler = withUser(func(w http.ResponseWriter, r *http.Request, d
 		if errors.Is(err, fberrors.ErrInvalidOption) {
 			return http.StatusBadRequest, nil
 		} else if err != nil {
-			return http.StatusInternalServerError, err
+			return errToStatus(err), err
 		}
-
-		// do not waste bandwidth if we just want the checksum
-		file.Content = ""
 	}
 
 	return renderJSON(w, r, file)
@@ -125,10 +84,13 @@ var resourceGetHandler = withUser(func(w http.ResponseWriter, r *http.Request, d
 // before the stale upload entry is invalidated.
 func withUploadCacheLease(cache UploadCache, next handleFunc) handleFunc {
 	return withUser(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
-		return withUploadLease(r.Context(), cache, func() (int, error) {
+		return withUploadLease(r.Context(), d.server.Root, cache, func(check uploadFence) (int, error) {
 			var realPath string
-			if file, err := files.NewFileInfo(&files.FileOptions{Fs: d.user.Fs, Path: r.URL.Path, Modify: d.user.Perm.Modify, Expand: false, ReadHeader: false, Checker: d}); err == nil {
+			if file, err := files.NewFileInfo(&files.FileOptions{Fs: d.user.Fs, Path: slashClean(r.URL.Path), Modify: d.user.Perm.Modify, Expand: false, ReadHeader: false, Checker: d}); err == nil {
 				realPath = file.RealPath()
+			}
+			if err := check(); err != nil {
+				return http.StatusConflict, err
 			}
 			status, err := next(w, r, d)
 			if status < http.StatusBadRequest && realPath != "" {
@@ -144,14 +106,14 @@ func resourceDeleteHandler(fileCache FileCache, uploadCaches ...UploadCache) han
 	if len(uploadCaches) != 0 {
 		uploadCache = uploadCaches[0]
 	}
-	return withUser(func(_ http.ResponseWriter, r *http.Request, d *data) (int, error) {
+	return withAudit(describePathAudit(audit.ActionDelete, ""), withUser(func(_ http.ResponseWriter, r *http.Request, d *data) (int, error) {
 		if r.URL.Path == "/" || !d.user.Perm.Delete {
 			return http.StatusForbidden, nil
 		}
 
 		file, err := files.NewFileInfo(&files.FileOptions{
 			Fs:         d.user.Fs,
-			Path:       r.URL.Path,
+			Path:       slashClean(r.URL.Path),
 			Modify:     d.user.Perm.Modify,
 			Expand:     false,
 			ReadHeader: d.server.TypeDetectionByHeader,
@@ -172,22 +134,21 @@ func resourceDeleteHandler(fileCache FileCache, uploadCaches ...UploadCache) han
 		}
 
 		err = d.RunHook(func() error {
-			return d.user.Fs.RemoveAll(r.URL.Path)
+			return mutateRevokingShares(d, file.Path, func() error {
+				return d.user.Fs.RemoveAll(slashClean(r.URL.Path))
+			})
 		}, "delete", r.URL.Path, "", d.user)
 
 		if err != nil {
 			return errToStatus(err), err
 		}
 
-		if err = d.store.Share.DeleteWithPathPrefix(file.Path, d.user.ID); err != nil {
-			log.Printf("WARNING: Error(s) occurred while deleting associated shares with file: %s", err)
-		}
 		if uploadCache != nil {
 			uploadCache.InvalidatePathPrefix(file.RealPath())
 		}
 
 		return http.StatusNoContent, nil
-	})
+	}))
 }
 
 func resourcePostHandler(fileCache FileCache, uploadCaches ...UploadCache) handleFunc {
@@ -195,7 +156,19 @@ func resourcePostHandler(fileCache FileCache, uploadCaches ...UploadCache) handl
 	if len(uploadCaches) != 0 {
 		uploadCache = uploadCaches[0]
 	}
-	return withUser(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
+	describe := func(d *data, r *http.Request) audit.Entry {
+		entry := audit.Entry{Path: slashClean(r.URL.Path)}
+		if strings.HasSuffix(r.URL.Path, "/") {
+			entry.Action = audit.ActionMkdir
+			return entry
+		}
+		entry.Action = audit.ActionUpload
+		if info, err := d.user.Fs.Stat(slashClean(r.URL.Path)); err == nil && info.Mode().IsRegular() {
+			entry.Size = int64Ptr(info.Size())
+		}
+		return entry
+	}
+	return withAudit(describe, withUser(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
 		if !d.user.Perm.Create || !d.Check(r.URL.Path) {
 			return http.StatusForbidden, nil
 		}
@@ -203,14 +176,14 @@ func resourcePostHandler(fileCache FileCache, uploadCaches ...UploadCache) handl
 		// Directories creation on POST.
 		if strings.HasSuffix(r.URL.Path, "/") {
 			err := d.RunHook(func() error {
-				return d.user.Fs.MkdirAll(r.URL.Path, d.settings.DirMode)
+				return d.user.Fs.MkdirAll(slashClean(r.URL.Path), d.settings.DirMode)
 			}, "upload", r.URL.Path, "", d.user)
 			return errToStatus(err), err
 		}
 
 		file, err := files.NewFileInfo(&files.FileOptions{
 			Fs:         d.user.Fs,
-			Path:       r.URL.Path,
+			Path:       slashClean(r.URL.Path),
 			Modify:     d.user.Perm.Modify,
 			Expand:     false,
 			ReadHeader: d.server.TypeDetectionByHeader,
@@ -240,7 +213,7 @@ func resourcePostHandler(fileCache FileCache, uploadCaches ...UploadCache) handl
 		}
 
 		err = d.RunHook(func() error {
-			info, writeErr := writeFile(d.user.Fs, r.URL.Path, r.Body, d.settings.FileMode, d.settings.DirMode)
+			info, writeErr := writeFile(d.user.Fs, slashClean(r.URL.Path), r.Body, d.settings.FileMode, d.settings.DirMode)
 			if writeErr != nil {
 				return writeErr
 			}
@@ -254,11 +227,11 @@ func resourcePostHandler(fileCache FileCache, uploadCaches ...UploadCache) handl
 			// A failed new-file upload may leave a partial file behind. Do not
 			// recursively remove a request path: it may be an existing directory
 			// or have been replaced concurrently.
-			_ = d.user.Fs.Remove(r.URL.Path)
+			_ = d.user.Fs.Remove(slashClean(r.URL.Path))
 		}
 
 		return errToStatus(err), err
-	})
+	}))
 }
 
 var resourcePutHandler = withUser(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
@@ -271,7 +244,7 @@ var resourcePutHandler = withUser(func(w http.ResponseWriter, r *http.Request, d
 		return http.StatusMethodNotAllowed, nil
 	}
 
-	exists, err := afero.Exists(d.user.Fs, r.URL.Path)
+	exists, err := afero.Exists(d.user.Fs, slashClean(r.URL.Path))
 	if err != nil {
 		return http.StatusInternalServerError, err
 	}
@@ -280,7 +253,7 @@ var resourcePutHandler = withUser(func(w http.ResponseWriter, r *http.Request, d
 	}
 
 	err = d.RunHook(func() error {
-		info, writeErr := writeFile(d.user.Fs, r.URL.Path, r.Body, d.settings.FileMode, d.settings.DirMode)
+		info, writeErr := writeFile(d.user.Fs, slashClean(r.URL.Path), r.Body, d.settings.FileMode, d.settings.DirMode)
 		if writeErr != nil {
 			return writeErr
 		}
@@ -294,18 +267,27 @@ var resourcePutHandler = withUser(func(w http.ResponseWriter, r *http.Request, d
 })
 
 func resourcePatchHandler(fileCache FileCache) handleFunc {
-	return withUser(func(_ http.ResponseWriter, r *http.Request, d *data) (int, error) {
-		src := r.URL.Path
-		dst := r.URL.Query().Get("destination")
+	describe := func(_ *data, r *http.Request) audit.Entry {
 		action := r.URL.Query().Get("action")
-		dst, err := url.QueryUnescape(dst)
-		dst = slashClean(dst)
-		src = slashClean(src)
+		if action != audit.ActionRename && action != audit.ActionCopy {
+			action = audit.ActionRename
+		}
+		return audit.Entry{
+			Action:      action,
+			Path:        slashClean(r.URL.Path),
+			Destination: slashClean(r.URL.Query().Get("destination")),
+		}
+	}
+	return withAudit(describe, withUser(func(_ http.ResponseWriter, r *http.Request, d *data) (int, error) {
+		src := slashClean(r.URL.Path)
+		rawDestination, err := url.QueryUnescape(r.URL.Query().Get("destination"))
+		if err != nil {
+			return http.StatusBadRequest, err
+		}
+		dst := slashClean(rawDestination)
+		action := r.URL.Query().Get("action")
 		if !d.Check(src) || !d.Check(dst) {
 			return http.StatusForbidden, nil
-		}
-		if err != nil {
-			return errToStatus(err), err
 		}
 		if dst == "/" || src == "/" {
 			return http.StatusForbidden, nil
@@ -329,7 +311,7 @@ func resourcePatchHandler(fileCache FileCache) handleFunc {
 				}
 			}
 			if rename {
-				dst = addVersionSuffix(dst, d.user.Fs)
+				dst = slashClean(addVersionSuffix(dst, d.user.Fs))
 			}
 
 			if override && !d.user.Perm.Modify {
@@ -337,7 +319,12 @@ func resourcePatchHandler(fileCache FileCache) handleFunc {
 			}
 		}
 
-		if err = checkDescendants(d, src, dst); err != nil {
+		if action == "copy" {
+			err = checkCopyDescendants(d, src, dst)
+		} else {
+			err = checkDescendants(d, src, dst)
+		}
+		if err != nil {
 			return errToStatus(err), err
 		}
 
@@ -346,20 +333,44 @@ func resourcePatchHandler(fileCache FileCache) handleFunc {
 		}, action, src, dst, d.user)
 
 		return errToStatus(err), err
-	})
+	}))
 }
 
 // checkDescendants reports an error if the rules deny any path inside the src
 // tree or, when dst is not empty, the location that tree would land on. The
-// handlers only authorize the root of the operation, but copy, rename and
-// delete then recurse through the whole subtree, so a rule denying a descendant
-// of an allowed directory would be bypassed by operating on the parent instead.
+// handlers only authorize the root of the operation, but recursive operations
+// also need to respect rules for the children of allowed directories.
 func checkDescendants(d *data, src, dst string) error {
+	return checkTreeRules(d, d.user.Fs, src, dst)
+}
+
+// Copy follows the root with Stat. Below it, CopyDir classifies directory
+// entries without following links. Use the same distinction when walking rules.
+type copyWalkFs struct {
+	afero.Fs
+	root string
+}
+
+func (f copyWalkFs) LstatIfPossible(name string) (os.FileInfo, bool, error) {
+	if name != f.root {
+		if lstater, ok := f.Fs.(afero.Lstater); ok {
+			return lstater.LstatIfPossible(name)
+		}
+	}
+	info, err := f.Stat(name)
+	return info, false, err
+}
+
+func checkCopyDescendants(d *data, src, dst string) error {
+	return checkTreeRules(d, copyWalkFs{Fs: d.user.Fs, root: src}, src, dst)
+}
+
+func checkTreeRules(d *data, fs afero.Fs, src, dst string) error {
 	if len(d.settings.Rules) == 0 && len(d.user.Rules) == 0 {
 		return nil
 	}
 
-	return afero.Walk(d.user.Fs, src, func(fPath string, _ os.FileInfo, err error) error {
+	return afero.Walk(fs, src, func(fPath string, _ os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
@@ -468,17 +479,20 @@ func patchAction(ctx context.Context, action, src, dst string, d *data, fileCach
 			return fberrors.ErrPermissionDenied
 		}
 
+		// A before-copy hook may change the tree after the initial check.
+		if d.server.EnableExec && execgate.Available {
+			if err := checkCopyDescendants(d, src, dst); err != nil {
+				return err
+			}
+		}
 		return fileutils.Copy(d.user.Fs, src, dst, d.settings.FileMode, d.settings.DirMode)
 	case "rename":
 		if !d.user.Perm.Rename {
 			return fberrors.ErrPermissionDenied
 		}
-		src = path.Clean("/" + src)
-		dst = path.Clean("/" + dst)
-
 		file, err := files.NewFileInfo(&files.FileOptions{
 			Fs:         d.user.Fs,
-			Path:       src,
+			Path:       slashClean(src),
 			Modify:     d.user.Perm.Modify,
 			Expand:     false,
 			ReadHeader: false,
@@ -494,13 +508,11 @@ func patchAction(ctx context.Context, action, src, dst string, d *data, fileCach
 			return err
 		}
 
-		if err := fileutils.MoveFile(d.user.Fs, src, dst, d.settings.FileMode, d.settings.DirMode); err != nil {
-			return err
-		}
-		if err := d.store.Share.DeleteWithPathPrefix(src, d.user.ID); err != nil {
-			log.Printf("WARNING: Error(s) occurred while deleting associated shares with renamed file: %s", err)
-		}
-		return nil
+		return mutateRevokingShares(d, file.Path, func() error {
+			return fileutils.MoveFile(d.user.Fs, file.Path, dst, d.settings.FileMode, d.settings.DirMode, func() error {
+				return checkCopyDescendants(d, file.Path, dst)
+			})
+		})
 	default:
 		return fmt.Errorf("unsupported action %s: %w", action, fberrors.ErrInvalidRequestParams)
 	}
@@ -519,7 +531,7 @@ type RecursiveEntry struct {
 // under the requested path, walking the tree recursively on the server side
 // so the client only needs a single HTTP call.
 var resourceGetRecursiveHandler = withUser(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
-	rootPath := r.URL.Path
+	rootPath := slashClean(r.URL.Path)
 	if rootPath == "" {
 		rootPath = "/"
 	}
@@ -593,7 +605,7 @@ type DiskUsageResponse struct {
 var diskUsage = withUser(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
 	file, err := files.NewFileInfo(&files.FileOptions{
 		Fs:         d.user.Fs,
-		Path:       r.URL.Path,
+		Path:       slashClean(r.URL.Path),
 		Modify:     d.user.Perm.Modify,
 		Expand:     false,
 		ReadHeader: false,

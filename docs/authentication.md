@@ -26,10 +26,13 @@ filebrowser config set --recaptcha.host https://recaptcha.net
 
 Where `https://recaptcha.net` is any provider you want.
 
-### Passwordless security keys (WebAuthn)
+<a id="passwordless-security-keys-webauthn"></a>
+<a id="security-key-first-login-with-password-fallback"></a>
 
-With JSON authentication, users can replace their password with a FIDO2 key,
-such as a compatible YubiKey. Configure the public browser origin, not the
+### Signing in with security keys (WebAuthn)
+
+With JSON authentication, users can sign in with a FIDO2 key, such as a
+compatible YubiKey. Configure the public browser origin, not the
 internal proxy address or a URL containing the application base path.
 
 On v2.64.1 or newer, set `FB_WEBAUTHN_ORIGIN=https://files.example.com` in
@@ -52,26 +55,101 @@ passwords before changing the hostname or leaving JSON authentication. To
 turn WebAuthn off, remove the startup setting and clear the stored origin
 with `filebrowser config set --webauthn.origin=` while stopped.
 
-In **Settings → Profile → Security keys**, confirm your current password and
-register a key. The old password stops working, and existing sessions are
-invalidated. Sign in with your username and **Sign in with a security key**.
-The browser requests user verification (such as a YubiKey PIN). You can
-register a spare key from the same page.
+Under **Settings → Profile → Security keys**, confirm your current password
+and register a key. New keys are created as discoverable credentials
+(`residentKey: required`) with a random user handle that is stored per account.
+The handle is generated with `crypto/rand` and is not derived from the account
+ID, so it cannot be computed for other accounts. The browser or authenticator
+must be able to store a discoverable credential; registration fails if it
+cannot. With the first key, `requireSecurityKey` is enabled automatically and
+existing sessions become invalid. Register a backup key as soon as possible.
 
-To switch back to a password, confirm a registered key and set a new password.
-An administrator can remove another user's keys from the user editor after
-confirming the administrator's own login method. Removing the last key
-requires a new password; the old one cannot be reused. Convey the password
-privately. If no administrator can sign in, stop File Browser and run:
+At sign-in, choose **Sign in with a security key**. You do **not** need to
+enter a username: the browser offers the discoverable passkey for this site and
+may ask for confirmation (for example, a PIN). **Use password** opens the
+unchanged password form directly or after a cancelled or failed key attempt.
+If `requireSecurityKey` is active, password sign-in responds as it does for
+wrong credentials, even if the password is correct. Such an account requires a
+WebAuthn-capable browser. If CAPTCHA is enabled, it must be solved before every
+sign-in attempt.
 
-```sh
-filebrowser --database /path/to/filebrowser.db users recover-password USERNAME
-```
+**Allow password sign-in** re-enables password sign-in after a fresh key
+confirmation. **Require security key** disables it again. Both actions keep
+the registered keys and sign out all sessions of the affected account.
+Accounts without a usable password must first set a new one via **Set
+fallback password**; old passwords that have already been retired are not
+restored. Setting it alone does not enable password sign-in.
 
-The command prompts without echoing the password and invalidates the account's
-keys and sessions. Use a [database backup](deployment.md#consistent-backup)
-to preserve enrollments: a user export cannot restore them. Do not open the
-database with an older binary after enabling this feature.
+The authenticated API returns `requireSecurityKey` in the account view and
+the key list as well as a preview at registration. For an explicit change,
+send `PUT /api/users/{id}` with `what: "user"`,
+`which: ["requireSecurityKey"]`, the ID and the desired Boolean value in
+`data`, plus a fresh `proof` for `update-key-requirement` and the target ID.
+
+### Upgrading from older releases
+
+Key sign-in is now usernameless and uses only discoverable credentials.
+Credentials registered by older releases **cannot be used for usernameless
+sign-in**. They were not registered with `residentKey: required`, so the
+authenticator does not offer them without a username and does not return a
+usable user handle; the stored old handle then fails the server's handle
+comparison. Whether an authenticator really created a discoverable credential
+cannot be verified server-side; the server can only require it in the
+registration options and match the stored random handle at sign-in. The old key
+cannot be used to recover the account. After signing in with a password,
+register a new key; the new registration replaces the old key for usernameless
+sign-in. Keep a backup key so that losing one authenticator does not lock you
+out.
+
+### Recovery for key-only accounts
+
+An account that can only sign in with an old, non-discoverable key is locked
+out after this upgrade. Use the offline CLI path while the server is stopped:
+
+1. Stop File Browser so that no process has the database open.
+2. Run the recovery command with the same database file and the username or
+   numeric ID of the locked account:
+
+   ```sh
+   filebrowser --database /path/to/filebrowser.db users recover-password USERNAME
+   ```
+
+3. Enter and confirm a new password. The command reads it without echo,
+   removes **all** security keys and revokes the account's sessions.
+4. Start File Browser and sign in with the username and the new password.
+5. Open **Settings → Profile → Security keys** and register a new security
+   key. It is created as a discoverable credential and works with
+   **Sign in with a security key** without a username.
+6. Register a backup key and store it separately.
+
+The old keys are deleted by this path and cannot be restored from the account.
+Only a [database backup](deployment.md#consistent-backup) taken before the
+recovery can restore the registered public credentials. The command does not
+create recovery codes or send email.
+
+An administrator who can already sign in with a working key can instead open
+the user editor and use **Reset security keys**. The reset confirms the
+administrator's sign-in method, removes all keys of the target account, and
+allows password sign-in again. If the account has no usable password, set a new
+one there first. Both approval paths create a `user-update` audit entry.
+Communicate a replacement password over a secure channel.
+
+**Residual risks:** After approval, a known password is enough for file
+access. Sensitive account and settings changes still require a fresh key
+confirmation while keys remain registered. A compromised administrator
+account can abuse the recovery path. The WebAuthn login start endpoint no
+longer looks up accounts or returns `allowCredentials`, so it does not reveal
+whether a username has registered keys. The finish endpoint resolves the
+account through a random 32-byte handle that cannot be derived from the account
+ID, so its additional work for an existing account cannot be used to enumerate
+accounts with keys. An unauthenticated caller can still estimate the number of
+stored security states from the scan cost, and the per-peer and global
+challenge limits allow in-progress ceremonies to be displaced, also through
+NAT or shared proxies. Server-side enforcement of discoverability is not
+possible: a client or authenticator that ignores `residentKey: required` can
+produce a credential that never works usernameless. The remaining boundary is
+the upgrade itself: old non-discoverable credentials cannot be used for key
+sign-in and must be replaced as described above.
 
 ## Proxy Header
 
@@ -92,6 +170,13 @@ Where `X-My-Header` is the HTTP header provided by your proxy with the username.
 The Hook Authentication method in FileBrowser allows developers to delegate user authentication to an external script or program. Instead of validating credentials internally, FileBrowser sends the username and password to a custom command defined by the administrator. This command receives the credentials through environment variables and returns key‑value pairs indicating whether the user should be authenticated, blocked, or passed through.
 
 The hook’s output controls user permissions, scope, locale, and other attributes, making it a powerful and extensible authentication mechanism.
+
+> [!IMPORTANT]
+>
+> Hook authentication is only available in a binary built with
+> `-tags exec_sandbox`. The standard build rejects the configuration and denies
+> hook-authenticated logins with a build-level error. See
+> [`command-execution.md`](command-execution.md#build-time-gate).
 
 > [!WARNING]
 >
