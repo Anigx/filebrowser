@@ -51,7 +51,6 @@
     "title": "Security keys",
     "signIn": "Sign in with a security key",
     "signInFailed": "Could not sign in with a security key. Try again.",
-    "enterUsername": "Enter your username to use a security key.",
     "unsupported": "Security keys require a supported browser and a secure connection.",
     "canceled": "Security key confirmation was canceled or timed out. Try again.",
     "failed": "Could not change security keys. Check your confirmation and try again.",

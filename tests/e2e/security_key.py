@@ -76,14 +76,31 @@ def install_key(page):
     return cdp, key
 
 
-def begin_login(page, base, name, query=""):
+def begin_login(page, base, name=None, query=""):
     page.goto(base + "/login" + query)
     expect(page.locator("input[type=password]")).to_have_count(0)
+    field = page.get_by_placeholder("Username", exact=True)
+    if name is None:
+        expect(field).to_have_value("")
+    else:
+        field.fill(name)
+
+
+def fill_username(page, name):
     page.get_by_placeholder("Username", exact=True).fill(name)
 
 
 def choose_key_login(page):
+    # Usernameless: the username field must stay empty for the key ceremony.
+    expect(page.get_by_placeholder("Username", exact=True)).to_have_value("")
     page.get_by_role("button", name="Sign in with a security key", exact=True).click()
+
+
+def choose_key_login_with_enter(page):
+    # Enter must reach the key flow although the form's username is empty.
+    field = page.get_by_placeholder("Username", exact=True)
+    expect(field).to_have_value("")
+    field.press("Enter")
 
 
 def choose_password_login(page):
@@ -236,7 +253,7 @@ def check_hanging_requests(browser, base, password):
         intercepted = []
         pattern = "**/api/webauthn/login/start"
         page.route(pattern, lambda route: intercepted.append(route))
-        begin_login(page, base, "fixture-user")
+        begin_login(page, base)
         with page.expect_request(pattern):
             choose_key_login(page)
         expect(page.locator("input[type=password]")).to_have_count(0)
@@ -247,6 +264,7 @@ def check_hanging_requests(browser, base, password):
         intercepted.pop().fulfill(json={"id": "late", "publicKey": {"challenge": "AQ"}})
         expect(page.get_by_role("alert")).to_contain_text(error)
         expect(page.get_by_role("button", name="Try again")).to_be_enabled()
+        fill_username(page, "fixture-user")
         choose_password_login(page)
         submit_password(page, password)
         expect(page.get_by_role("alert")).to_contain_text("Wrong credentials")
@@ -259,7 +277,7 @@ def check_late_login_token(user, base, password):
     pattern = "**/api/webauthn/login/finish"
     held = []
     user.route(pattern, lambda route: held.append(route))
-    begin_login(user, base, "fixture-user")
+    begin_login(user, base)
     with user.expect_request(pattern):
         choose_key_login(user)
     expect(user.get_by_text("Waiting for confirmation…", exact=True)).to_be_visible()
@@ -273,6 +291,7 @@ def check_late_login_token(user, base, password):
     user.unroute(pattern)
     expect(user.get_by_role("button", name="Try again")).to_be_enabled()
     assert not user.evaluate("localStorage.getItem('jwt')")
+    fill_username(user, "fixture-user")
     choose_password_login(user)
     submit_password(user, password)
     expect(user.get_by_role("alert")).to_contain_text("Wrong credentials")
@@ -398,10 +417,12 @@ def run():
                 browser = playwright.chromium.launch(**kwargs)
                 try:
                     def login(page, name, password=None):
-                        begin_login(page, base, name)
                         if password is None:
+                            # Usernameless: the key flow needs no username.
+                            begin_login(page, base)
                             choose_key_login(page)
                         else:
+                            begin_login(page, base, name)
                             choose_password_login(page)
                             submit_password(page, password)
                         page.wait_for_url("**/files/**")
@@ -437,7 +458,7 @@ def run():
                         expect(legacy.get_by_text("No security keys are registered.", exact=False)).to_be_visible()
                         add_key(legacy, base, "Replacement key", new_password)
                         legacy.evaluate("localStorage.removeItem('jwt')")
-                        begin_login(legacy, base, "fixture-legacy")
+                        begin_login(legacy, base)
                         choose_key_login(legacy)
                         legacy.wait_for_url("**/files/**")
                         legacy.close()
@@ -454,13 +475,21 @@ def run():
                     password_body = {"username": "fixture-user", "password": user_password}
                     assert user.request.post(base + "/api/login", data=password_body).status == 403
 
+                    # Usernameless keyboard sign-in: Enter with an empty
+                    # username must start the key ceremony just like the click.
+                    user.evaluate("localStorage.removeItem('jwt')")
+                    begin_login(user, base)
+                    choose_key_login_with_enter(user)
+                    user.wait_for_url("**/files/**")
+                    user.evaluate("localStorage.removeItem('jwt')")
+
                     canceled = browser.new_page(locale="en-US")
                     canceled.add_init_script("""
                         navigator.credentials.get = () =>
                             Promise.reject(new DOMException("Canceled fixture", "NotAllowedError"));
                     """)
                     canceled.route("**/api/webauthn/login/method", lambda route: route.abort())
-                    begin_login(canceled, base, "fixture-user")
+                    begin_login(canceled, base)
                     with canceled.expect_response("**/api/webauthn/login/start") as start_response:
                         choose_key_login(canceled)
                     first = start_response.value.json()["id"]
@@ -471,6 +500,7 @@ def run():
                         retry.click()
                     assert retry_response.value.json()["id"] != first
                     expect(canceled.get_by_role("alert")).to_contain_text("canceled or timed out")
+                    fill_username(canceled, "fixture-user")
                     choose_password_login(canceled)
                     submit_password(canceled, user_password)
                     expect(canceled.get_by_role("alert")).to_contain_text("Wrong credentials")
@@ -490,7 +520,7 @@ def run():
                     check_hanging_requests(browser, base, user_password)
                     check_late_login_token(user, base, user_password)
 
-                    begin_login(user, base, "fixture-user", "?redirect=/files/redirect/&logout-reason=inactivity")
+                    begin_login(user, base, query="?redirect=/files/redirect/&logout-reason=inactivity")
                     expect(user.get_by_text("You have been logged out due to inactivity.")).to_be_visible()
                     user.route("**/api/webauthn/login/method", lambda route: route.abort())
                     choose_key_login(user)
@@ -574,9 +604,10 @@ def run():
                                 f"--recaptcha.host=http://127.0.0.1:{captcha.server_port}")
                             process = start()
                             captcha_page = browser.new_page(locale="en-US")
-                            begin_login(captcha_page, base, "fixture-user")
+                            begin_login(captcha_page, base)
                             choose_key_login(captcha_page)
                             expect(captcha_page.get_by_role("alert")).to_contain_text("Complete the CAPTCHA")
+                            fill_username(captcha_page, "fixture-user")
                             choose_password_login(captcha_page)
                             expect(captcha_page.locator("input[type=password]")).to_be_visible()
                             assert not captcha.tokens
@@ -604,7 +635,7 @@ def run():
 
                             # The admin still has a registered key and its virtual device.
                             admin.evaluate("localStorage.removeItem('jwt')")
-                            begin_login(admin, base, "fixture-admin")
+                            begin_login(admin, base)
                             admin.get_by_role("button", name="Solve fixture CAPTCHA").click()
                             choose_key_login(admin)
                             admin.wait_for_url("**/files/**")

@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { createLoginFlow } from "../loginFlow";
+import {
+  createLoginFlow,
+  usernameIsLocked,
+  usernameIsRequired,
+} from "../loginFlow";
 
 describe("sign-in stages", () => {
   it("keeps the password stage after signup succeeds but login fails", () => {
@@ -69,5 +73,21 @@ describe("sign-in stages", () => {
       password: "",
       passwordConfirm: "",
     });
+  });
+});
+
+describe("username field rules", () => {
+  it("keeps the username optional while usernameless key sign-in is offered", () => {
+    expect(usernameIsRequired(true, "username")).toBe(false);
+    expect(usernameIsRequired(true, "password")).toBe(true);
+    expect(usernameIsRequired(true, "signup")).toBe(true);
+    expect(usernameIsRequired(false, "password")).toBe(true);
+  });
+
+  it("locks only a username chosen for the password step", () => {
+    expect(usernameIsLocked(true, "password", "alice")).toBe(true);
+    expect(usernameIsLocked(true, "password", "")).toBe(false);
+    expect(usernameIsLocked(true, "username", "alice")).toBe(false);
+    expect(usernameIsLocked(false, "password", "alice")).toBe(false);
   });
 });

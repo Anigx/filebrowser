@@ -25,9 +25,9 @@
         :aria-label="t('login.username')"
         v-model="state.username"
         :placeholder="t('login.username')"
-        :readonly="state.stage === 'password' && keyLoginAvailable"
+        :readonly="usernameLocked"
         :disabled="!!state.pending"
-        required
+        :required="usernameRequired"
       />
       <div
         v-if="state.stage === 'username' && keyLoginAvailable"
@@ -147,7 +147,11 @@ import {
   isSecurityKeyCancellation,
   supportsSecurityKeys,
 } from "@/utils/webauthn";
-import { createLoginFlow } from "@/utils/loginFlow";
+import {
+  createLoginFlow,
+  usernameIsLocked,
+  usernameIsRequired,
+} from "@/utils/loginFlow";
 import {
   name,
   logoURL,
@@ -172,6 +176,13 @@ const router = useRouter();
 const { t } = useI18n({});
 const $showError = inject<IToastError>("$showError")!;
 const reason = route.query["logout-reason"] ?? null;
+
+const usernameRequired = computed(() =>
+  usernameIsRequired(keyLoginAvailable, state.stage)
+);
+const usernameLocked = computed(() =>
+  usernameIsLocked(keyLoginAvailable, state.stage, state.username)
+);
 
 const submitLabel = computed(() => {
   if (state.stage === "signup") return t("login.signup");
