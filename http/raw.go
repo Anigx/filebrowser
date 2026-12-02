@@ -91,11 +91,6 @@ var rawHandler = withAudit(describeDownload, withUser(func(w http.ResponseWriter
 		return errToStatus(err), err
 	}
 
-	if files.IsNamedPipe(file.Mode) {
-		setContentDisposition(w, r, file)
-		return 0, nil
-	}
-
 	if !file.IsDir {
 		return rawFileHandler(w, r, file)
 	}
@@ -112,9 +107,7 @@ func getFiles(d *data, path, commonPath string) ([]archives.FileInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Opening a FIFO blocks until a writer connects. Archive generation must not
-	// let a readable directory entry turn into an indefinitely blocked request.
-	if files.IsNamedPipe(info.Mode()) {
+	if !info.IsDir() && !info.Mode().IsRegular() {
 		return nil, nil
 	}
 
@@ -142,13 +135,16 @@ func getFiles(d *data, path, commonPath string) ([]archives.FileInfo, error) {
 			FileInfo:      info,
 			NameInArchive: nameInArchive,
 			Open: func() (fs.File, error) {
-				return d.user.Fs.Open(path)
+				if info.IsDir() {
+					return files.OpenDirectory(d.user.Fs, path)
+				}
+				return files.OpenRegularFile(d.user.Fs, path)
 			},
 		})
 	}
 
 	if info.IsDir() {
-		f, err := d.user.Fs.Open(path)
+		f, err := files.OpenDirectory(d.user.Fs, path)
 		if err != nil {
 			return nil, err
 		}
@@ -222,9 +218,9 @@ func rawDirHandler(w http.ResponseWriter, r *http.Request, d *data, file *files.
 }
 
 func rawFileHandler(w http.ResponseWriter, r *http.Request, file *files.FileInfo) (int, error) {
-	fd, err := file.Fs.Open(file.Path)
+	fd, err := files.OpenRegularFile(file.Fs, file.Path)
 	if err != nil {
-		return http.StatusInternalServerError, err
+		return errToStatus(err), err
 	}
 	defer fd.Close()
 

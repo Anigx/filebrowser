@@ -22,38 +22,9 @@ import (
 	"github.com/spf13/afero"
 )
 
-const maxTextEncodingBytes = 10 << 20 // 10 MiB
-
-// openRegularFile verifies the object immediately before and after opening it.
-// The second check closes the stat/open race in which a regular file is swapped
-// for a device, FIFO, or directory after FileInfo has classified it. Readers
-// that buffer or parse content must never consume special files.
-func openRegularFile(file *files.FileInfo) (afero.File, error) {
-	info, err := file.Fs.Stat(file.Path)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("refusing non-regular file: %w", fberrors.ErrInvalidRequestParams)
-	}
-
-	fd, err := file.Fs.Open(file.Path)
-	if err != nil {
-		return nil, err
-	}
-	info, err = fd.Stat()
-	if err != nil {
-		_ = fd.Close()
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		_ = fd.Close()
-		return nil, fmt.Errorf("refusing non-regular file: %w", fberrors.ErrInvalidRequestParams)
-	}
-	return fd, nil
-}
-
 var resourceGetHandler = withUser(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
+	encoded := r.Header.Get("X-Encoding") == "true"
+	checksum := r.URL.Query().Get("checksum")
 	file, err := files.NewFileInfo(&files.FileOptions{
 		Fs:         d.user.Fs,
 		Path:       slashClean(r.URL.Path),
@@ -61,18 +32,17 @@ var resourceGetHandler = withUser(func(w http.ResponseWriter, r *http.Request, d
 		Expand:     true,
 		ReadHeader: d.server.TypeDetectionByHeader,
 		Checker:    d,
-		Content:    d.user.Perm.Download,
+		Content:    d.user.Perm.Download && !encoded && checksum == "",
 	})
 	if err != nil {
 		return errToStatus(err), err
 	}
 
-	encoding := r.Header.Get("X-Encoding")
 	if file.IsDir {
 		file.Sorting = d.user.Sorting
 		file.ApplySort()
 		return renderJSON(w, r, file)
-	} else if encoding == "true" {
+	} else if encoded {
 		if !d.user.Perm.Download {
 			return http.StatusAccepted, nil
 		}
@@ -80,27 +50,18 @@ var resourceGetHandler = withUser(func(w http.ResponseWriter, r *http.Request, d
 			return renderJSON(w, r, file)
 		}
 
-		f, err := openRegularFile(file)
+		content, err := file.ReadText()
 		if err != nil {
 			return errToStatus(err), err
-		}
-		defer f.Close()
-
-		data, err := io.ReadAll(io.LimitReader(f, maxTextEncodingBytes+1))
-		if err != nil {
-			return http.StatusInternalServerError, err
-		}
-		if len(data) > maxTextEncodingBytes {
-			return http.StatusRequestEntityTooLarge, nil
 		}
 
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.WriteHeader(http.StatusOK)
-		_, err = w.Write(data)
+		_, err = w.Write(content)
 		return 0, err
 	}
 
-	if checksum := r.URL.Query().Get("checksum"); checksum != "" {
+	if checksum != "" {
 		if !d.user.Perm.Download {
 			return http.StatusAccepted, nil
 		}
@@ -109,11 +70,8 @@ var resourceGetHandler = withUser(func(w http.ResponseWriter, r *http.Request, d
 		if errors.Is(err, fberrors.ErrInvalidOption) {
 			return http.StatusBadRequest, nil
 		} else if err != nil {
-			return http.StatusInternalServerError, err
+			return errToStatus(err), err
 		}
-
-		// do not waste bandwidth if we just want the checksum
-		file.Content = ""
 	}
 
 	return renderJSON(w, r, file)
