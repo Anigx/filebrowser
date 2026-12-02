@@ -13,8 +13,9 @@ import (
 // process execution. The standard build deliberately contains no command
 // runner, so it must reject the configuration instead of silently skipping it
 // or failing later at a missing launcher.
-func (r *Runner) RunHook(fn func() error, evt, path, dst string, user *users.User) error {
-	if r.Settings != nil && configuredHooks(r.Settings.Commands) {
+func (r *Runner) RunHook(fn func() error, evt, _, _ string, _ *users.User) error {
+	settings := r.Settings
+	if settings != nil && configuredHooks(settings.Commands) {
 		return fmt.Errorf("%w: event hooks are configured for %s", execgate.ErrUnavailable, evt)
 	}
 	return fn()
