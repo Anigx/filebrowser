@@ -27,6 +27,7 @@ severity and wording are owned by the upstream GitHub advisory records.
 | [GHSA-c4fr-5f24-4wrj](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-c4fr-5f24-4wrj) | Rejects directory uploads and never recursively cleans up a failed file write. | `TestResourcePostDirectoryDoesNotBypassDeletePermission` in `http/security_regression_test.go` |
 | [GHSA-7w29-q235-57m9](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-7w29-q235-57m9) | Evaluates rules for both an authenticated in-scope symlink alias and its resolved target. Public directory shares rooted at an in-scope symlink use the resolved directory and retain rules for both the alias and the target tree. | `TestRuleDeniesInScopeSymlinkAliasToProtectedTarget` in `http/rules_path_test.go`; `TestPublicSymlinkShareKeepsOwnerRules` in `http/public_symlink_test.go` |
 | [GHSA-77x8-73f4-5485](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-77x8-73f4-5485) | Checks rules for the tree that a recursive copy follows through its source root, including the corresponding destination paths, before copying. The rename-to-copy fallback uses the same check. | `TestCopyTreeRulesCoverSymlinkRoot` in `http/rules_path_test.go` |
+| [GHSA-fgm5-pw99-w2p7](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-fgm5-pw99-w2p7) | Canonicalizes host path separators before every rule decision. Non-regex path rules are matched case-insensitively only for the components whose filesystem lookups actually fold case, using read-only directory probes on the concrete path instead of one startup flag for the server root. Case-sensitive paths stay exact, and read-only case-insensitive mounts are still detected. Regular-expression rules are unchanged; use `(?i)` to fold them. | `TestRuleCaseVariantFollowsPathFilesystem` in `http/rules_case_test.go`; `TestDirectoryCaseInsensitiveReadsReadOnlyMount` and `TestRulePathCaseInsensitiveChecksEachDifferingComponent` in `files/case_test.go` |
 | [GHSA-39cx-23x9-5c8p](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-39cx-23x9-5c8p) | Requires server-side execution to be enabled and the user to have execute permission before WebSocket upgrade; bounds command input. | `TestCommandEndpointRejectsBeforeWebSocketUpgrade` in `http/security_regression_test.go` checks rejection with both execution gates disabled. The input bound is not covered by this test. |
 | [GHSA-jvpw-637p-h3pw](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-jvpw-637p-h3pw) | Event hook values are supplied exclusively through the environment. The runner rejects the legacy shell wrapper and variable interpolation into configured arguments. | `TestEventHookPassesLiteralValuesThroughEnvironment` and `TestEventHookRejectsLegacyInterpolation` in `runner/runner_test.go` |
 | [GHSA-8c9q-7855-wfxq](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-8c9q-7855-wfxq) | The command endpoint rejects legacy shell mode and checks the exact target executable against the user's allowlist before launching it with separate arguments. | `TestCommandEndpointRejectsLegacyShellMode` in `http/commands_test.go` |
@@ -74,9 +75,10 @@ misleading.
   expose a stable identity fail TUS safely rather than falling back to a
   path-only cache. Test an intended NFS, SMB, OverlayFS, or non-Linux deployment
   before enabling resumable uploads.
-- For non-existent filesystem paths, rule evaluation is lexical by design: no
-  target exists to resolve. Creation remains subject to the normal scope,
-  permission, and parent-path checks.
+- For non-existent filesystem paths, rule evaluation uses the case mode of the
+  deepest existing parent: no target exists to resolve, but on a
+  case-insensitive parent two spellings would create the same name. Creation
+  remains subject to the normal scope, permission, and parent-path checks.
 - Share revocation compares each link in its owner's current scope. It includes
   paths that traverse symlinks to or through the affected entry. Removing a
   symlink itself leaves direct shares of its still-existing target intact.

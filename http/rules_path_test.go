@@ -31,51 +31,6 @@ func denyRuleStorage(t *testing.T, userScope, denyPath string, perm users.Permis
 	return st
 }
 
-// Regression for GHSA-fgm5-pw99-w2p7: on a case-insensitive filesystem
-// /Secret.txt and /secret.TXT name the same file, so a deny rule for one must
-// cover the other. The rule check runs before any filesystem access, so the 403
-// is asserted on every platform; the flag is what does the work, which the
-// case-sensitive half of the test pins down.
-func TestRuleDeniesCaseVariantWhenFsIsCaseInsensitive(t *testing.T) {
-	userScope := t.TempDir()
-	if err := os.WriteFile(filepath.Join(userScope, "Secret.txt"), []byte("SECRET"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	key := []byte("test-signing-key")
-	perm := users.Permissions{Download: true}
-	st := denyRuleStorage(t, userScope, "/Secret.txt", perm, key)
-	signed := signToken(t, st, perm, key)
-
-	get := func(path string, caseInsensitive bool) *httptest.ResponseRecorder {
-		req, _ := http.NewRequest(http.MethodGet, path, http.NoBody)
-		req.Header.Set("X-Auth", signed)
-		rec := httptest.NewRecorder()
-		handle(rawHandler, "", st, &settings.Server{CaseInsensitiveFs: caseInsensitive}).ServeHTTP(rec, req)
-		return rec
-	}
-
-	t.Run("canonical path is denied either way", func(t *testing.T) {
-		for _, caseInsensitive := range []bool{false, true} {
-			if rec := get("/Secret.txt", caseInsensitive); rec.Code != http.StatusForbidden {
-				t.Errorf("GET /Secret.txt (caseInsensitive=%v) = %d; want 403", caseInsensitive, rec.Code)
-			}
-		}
-	})
-
-	t.Run("case variant is denied on a case-insensitive filesystem", func(t *testing.T) {
-		if rec := get("/secret.TXT", true); rec.Code != http.StatusForbidden {
-			t.Errorf("VULNERABLE: GET /secret.TXT = %d, body=%q; want 403", rec.Code, rec.Body.String())
-		}
-	})
-
-	t.Run("case variant is a distinct path on a case-sensitive filesystem", func(t *testing.T) {
-		if rec := get("/secret.TXT", false); rec.Code == http.StatusForbidden {
-			t.Error("GET /secret.TXT = 403 with folding off; the rule must not widen on a case-sensitive filesystem")
-		}
-	})
-}
-
 // Regression for GHSA-fgm5-pw99-w2p7: a path is canonicalized before it is
 // matched against the rules, so a traversal sequence cannot reach a denied file
 // by spelling its way there. gorilla/mux cleans forward-slash traversal before

@@ -142,9 +142,8 @@ type Server struct {
 	TokenExpirationTime    string   `json:"tokenExpirationTime"`
 	FollowExternalSymlinks bool     `json:"followExternalSymlinks"`
 
-	// CaseInsensitiveFs is detected from Root at startup rather than
-	// configured, and tells the rule checker to match paths case-insensitively.
-	// It is never persisted.
+	// CaseInsensitiveFs is detected from Root at startup for share revocation.
+	// Rule checks determine case sensitivity per path. This is never persisted.
 	CaseInsensitiveFs bool `json:"-"`
 }
 

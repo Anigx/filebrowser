@@ -55,6 +55,8 @@ type data struct {
 	// checkerRoot is the resolved share root when it differs from checkerPrefix.
 	// Check both names so rules written against either tree still apply.
 	checkerRoot string
+	// checkerFs is the user's original filesystem when serving a rebased share.
+	checkerFs afero.Fs
 }
 
 // Check implements rules.Checker.
@@ -77,8 +79,8 @@ func (d *data) CheckRules(path string) bool {
 	// An in-scope symlink can name a different virtual path than its lexical
 	// spelling. Authorizing only the spelling would let /alias bypass a deny
 	// rule for /protected/target. Check the resolved path as well when it maps
-	// back into this filesystem's root. Paths that do not exist yet retain the
-	// normal create semantics and are authorized by their lexical path alone.
+	// back into this filesystem's root. Paths that do not exist yet have only
+	// their lexical path checked, using the case mode of their existing parent.
 	if resolved, ok := d.resolvedRulePath(path); ok && resolved != slashClean(path) {
 		return d.checkRulePath(resolved)
 	}
@@ -93,15 +95,32 @@ func (d *data) checkRulePath(path string) bool {
 
 func (d *data) matchRules(path string) bool {
 	allow := true
-	for _, rule := range d.settings.Rules {
-		if rule.Matches(path, d.server.CaseInsensitiveFs) {
-			allow = rule.Allow
-		}
-	}
+	var fs afero.Fs
+	for _, ruleSet := range [][]rules.Rule{d.settings.Rules, d.user.Rules} {
+		for _, rule := range ruleSet {
+			if rule.Matches(path, false) {
+				allow = rule.Allow
+				continue
+			}
+			if rule.Regex || !rule.Matches(path, true) {
+				continue
+			}
 
-	for _, rule := range d.user.Rules {
-		if rule.Matches(path, d.server.CaseInsensitiveFs) {
-			allow = rule.Allow
+			// Only inspect the filesystem when case can change the match, and
+			// only the directories whose entries actually differ in case. A
+			// global root flag cannot express mounts with different case modes.
+			if fs == nil {
+				fs = d.checkerFs
+				if fs == nil {
+					fs = d.user.Fs
+				}
+			}
+			if fs == nil {
+				continue
+			}
+			if files.RulePathCaseInsensitive(fs, rule.Path, path) {
+				allow = rule.Allow
+			}
 		}
 	}
 
