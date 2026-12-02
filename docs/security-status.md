@@ -16,15 +16,16 @@ remain disabled unless their documented preconditions are met.
 
 ## Advisory-to-fix-to-test matrix
 
-The rows below are the published upstream advisories addressed by the fork
-commits `79e41df` through `a29e4df`. The regression evidence identifies the
-behavior exercised by tests; those tests must pass before a release. Advisory
+The rows below are the published upstream advisories addressed by the fork.
+The regression evidence identifies the behavior exercised by tests; those tests
+must pass before a release. Advisory
 severity and wording are owned by the upstream GitHub advisory records.
 
 | Advisory | Fork mitigation | Regression evidence |
 | --- | --- | --- |
 | [GHSA-c4fr-5f24-4wrj](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-c4fr-5f24-4wrj) | Rejects directory uploads and never recursively cleans up a failed file write. | `TestResourcePostDirectoryDoesNotBypassDeletePermission` in `http/security_regression_test.go` |
-| [GHSA-7w29-q235-57m9](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-7w29-q235-57m9) | Evaluates rules for both an in-scope symlink alias and its resolved in-scope target. | `TestRuleDeniesInScopeSymlinkAliasToProtectedTarget` in `http/rules_path_test.go` |
+| [GHSA-7w29-q235-57m9](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-7w29-q235-57m9) | Evaluates rules for both an authenticated in-scope symlink alias and its resolved target. Public directory shares rooted at an in-scope symlink use the resolved directory and retain rules for both the alias and the target tree. | `TestRuleDeniesInScopeSymlinkAliasToProtectedTarget` in `http/rules_path_test.go`; `TestPublicSymlinkShareKeepsOwnerRules` in `http/public_symlink_test.go` |
+| [GHSA-77x8-73f4-5485](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-77x8-73f4-5485) | Checks rules for the tree that a recursive copy follows through its source root, including the corresponding destination paths, before copying. The rename-to-copy fallback uses the same check. | `TestCopyTreeRulesCoverSymlinkRoot` in `http/rules_path_test.go` |
 | [GHSA-39cx-23x9-5c8p](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-39cx-23x9-5c8p) | Requires server-side execution to be enabled and the user to have execute permission before WebSocket upgrade; bounds command input. | `TestCommandEndpointRejectsBeforeWebSocketUpgrade` in `http/security_regression_test.go` checks rejection with both execution gates disabled. The input bound is not covered by this test. |
 | [GHSA-448h-jr2h-3vhp](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-448h-jr2h-3vhp) | Limits subtitle/text conversion reads and checks for regular files before and after opening a source. | `TestSubtitleFileHandlerRejectsOversizedSource` and `TestSubtitleFileHandlerRejectsObjectReplacedAfterStat` in `http/security_regression_test.go` check the subtitle size limit and rejection of a source replaced by a directory before the handler opens it. |
 | [GHSA-8q5j-8wcr-8v2v](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-8q5j-8wcr-8v2v) | Skips FIFOs before opening them during archive creation (`http/raw.go`). | `TestRawArchiveSkipsFIFO` in `http/raw_fifo_unix_test.go` |

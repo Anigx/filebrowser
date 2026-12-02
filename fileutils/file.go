@@ -12,12 +12,17 @@ import (
 
 // MoveFile moves file from src to dst.
 // By default the rename filesystem system call is used. If src and dst point to different volumes
-// the file copy is used as a fallback
-func MoveFile(afs afero.Fs, src, dst string, fileMode, dirMode fs.FileMode) error {
+// the file copy is used as a fallback after the optional checks have passed.
+func MoveFile(afs afero.Fs, src, dst string, fileMode, dirMode fs.FileMode, checkCopy ...func() error) error {
 	if afs.Rename(src, dst) == nil {
 		return nil
 	}
 	// fallback
+	for _, check := range checkCopy {
+		if err := check(); err != nil {
+			return err
+		}
+	}
 	err := Copy(afs, src, dst, fileMode, dirMode)
 	if err != nil {
 		_ = afs.Remove(dst)

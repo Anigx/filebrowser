@@ -59,10 +59,21 @@ var withHashFile = func(fn handleFunc) handleFunc {
 			return fn(w, r, d)
 		}
 
-		// share base path. Canonicalized because it roots both the rebased
-		// filesystem and checkerPrefix below, and a stored path that is not
-		// "/"-separated would make the two disagree on Windows.
+		// Resolve the share root in the owner's scope before rebasing. Rebase
+		// onto that same target and keep the original spelling for alias rules.
 		basePath := slashClean(link.Path)
+		d.checkerPrefix = basePath
+		if resolved, ok := d.resolvedRulePath(basePath); ok {
+			if resolved != basePath {
+				if !d.matchRules(resolved) {
+					return http.StatusForbidden, nil
+				}
+				d.checkerRoot = resolved
+				basePath = resolved
+			}
+		} else if !d.server.FollowExternalSymlinks && files.BasePath(d.user.Fs) != nil {
+			return http.StatusForbidden, nil
+		}
 
 		// set fs root to the shared folder. Unless external symlinks are
 		// explicitly allowed, this is a ScopedFs (not a bare BasePathFs) so the
@@ -70,11 +81,6 @@ var withHashFile = func(fn handleFunc) handleFunc {
 		// points elsewhere in the owner's scope — outside the share — must not be
 		// followed.
 		d.user.Fs = files.NewFs(d.user.Fs, basePath, d.server.FollowExternalSymlinks)
-
-		// the filesystem is now rebased onto basePath, so paths handed to the
-		// rule checker are relative to it. Resolve them back to the user's
-		// original scope so deny rules below the share root keep applying.
-		d.checkerPrefix = basePath
 
 		file, err = files.NewFileInfo(&files.FileOptions{
 			Fs:      d.user.Fs,

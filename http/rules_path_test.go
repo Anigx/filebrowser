@@ -1,6 +1,7 @@
 package fbhttp
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -8,10 +9,13 @@ import (
 	"testing"
 
 	"github.com/filebrowser/filebrowser/v2/diskcache"
+	fberrors "github.com/filebrowser/filebrowser/v2/errors"
+	"github.com/filebrowser/filebrowser/v2/files"
 	"github.com/filebrowser/filebrowser/v2/rules"
 	"github.com/filebrowser/filebrowser/v2/settings"
 	"github.com/filebrowser/filebrowser/v2/storage"
 	"github.com/filebrowser/filebrowser/v2/users"
+	"github.com/spf13/afero"
 )
 
 // denyRuleStorage builds a scoped storage whose global settings deny denyPath.
@@ -127,6 +131,39 @@ func TestRuleDeniesInScopeSymlinkAliasToProtectedTarget(t *testing.T) {
 
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("VULNERABLE: GET /alias.txt = %d, body=%q; want 403", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCopyTreeRulesCoverSymlinkRoot(t *testing.T) {
+	scope := t.TempDir()
+	target := filepath.Join(scope, "target")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "entry.txt"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(scope, "alias")); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+
+	d := &data{
+		server:   &settings.Server{},
+		settings: &settings.Settings{},
+		user:     &users.User{Fs: files.NewScopedFs(afero.NewOsFs(), scope)},
+	}
+	for _, path := range []string{"/target/entry.txt", "/alias/entry.txt", "/destination/entry.txt"} {
+		t.Run(path, func(t *testing.T) {
+			d.settings.Rules = []rules.Rule{{Path: path, Allow: false}}
+			if err := checkCopyDescendants(d, "/alias", "/destination"); !errors.Is(err, fberrors.ErrPermissionDenied) {
+				t.Fatalf("copy tree authorization with rule %q: got %v; want permission denied", path, err)
+			}
+		})
+	}
+
+	d.settings.Rules = []rules.Rule{{Path: "/unrelated", Allow: false}}
+	if err := checkCopyDescendants(d, "/alias", "/destination"); err != nil {
+		t.Fatalf("copy tree authorization rejected an allowed symlink target: %v", err)
 	}
 }
 

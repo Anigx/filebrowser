@@ -47,6 +47,9 @@ type data struct {
 	// original scope — are still matched against the real path instead of the
 	// rebased one. Empty for regular requests.
 	checkerPrefix string
+	// checkerRoot is the resolved share root when it differs from checkerPrefix.
+	// Check both names so rules written against either tree still apply.
+	checkerRoot string
 }
 
 // Check implements rules.Checker.
@@ -79,8 +82,11 @@ func (d *data) CheckRules(path string) bool {
 }
 
 func (d *data) checkRulePath(path string) bool {
-	path = d.rulePath(path)
+	return d.matchRules(d.rulePath(path)) &&
+		(d.checkerRoot == "" || d.matchRules(gopath.Join(d.checkerRoot, slashClean(path))))
+}
 
+func (d *data) matchRules(path string) bool {
 	allow := true
 	for _, rule := range d.settings.Rules {
 		if rule.Matches(path, d.server.CaseInsensitiveFs) {
