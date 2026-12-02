@@ -14,6 +14,10 @@ import (
 const uploadCacheTTL = 3 * time.Minute
 
 var errUploadLeaseHeld = errors.New("another upload or resource mutation is in progress")
+var errUploadLeaseLost = errors.New("upload lease lost")
+
+// An uploadFence checks that the current operation still owns its lease.
+type uploadFence func() error
 
 // UploadCache tracks active uploads. Every filesystem operation that can change
 // an upload path must run under WithLease. This is deliberately one lease for
@@ -26,7 +30,7 @@ type UploadCache interface {
 	Get(filePath string) (uploadCacheEntry, error)
 	Touch(filePath string)
 	InvalidatePathPrefix(path string)
-	WithLease(context.Context, func() error) error
+	WithLease(ctx context.Context, root string, fn func(uploadFence) error) error
 	Close()
 }
 
@@ -81,10 +85,10 @@ func (c *memoryUploadCache) InvalidatePathPrefix(path string) {
 		}
 	}
 }
-func (c *memoryUploadCache) WithLease(_ context.Context, fn func() error) error {
+func (c *memoryUploadCache) WithLease(_ context.Context, _ string, fn func(uploadFence) error) error {
 	c.lease.Lock()
 	defer c.lease.Unlock()
-	return fn()
+	return fn(func() error { return nil })
 }
 func (c *memoryUploadCache) Close() { c.cache.Stop() }
 
