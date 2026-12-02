@@ -13,14 +13,21 @@ File Browser provides a file managing interface within a specified directory and
 
 ## Security
 
-This fork includes targeted security hardening. It does **not** claim to fix
-every known upstream vulnerability. See [`docs/security-status.md`](docs/security-status.md)
-for the fixes, tests, remaining risks, and release requirements.
+This fork addresses a documented subset of the 62 published upstream advisories.
+Each row of the [advisory matrix](docs/security-status.md#advisory-to-fix-to-test-matrix)
+identifies the regression evidence for that advisory, and the listed tests must
+pass before a release. This fork does **not** claim to fix every known upstream
+vulnerability.
+
+[Remaining risks](docs/security-status.md#residual-risk-and-review-boundary)
+include disclosure of key enrollment through the WebAuthn login method lookup,
+shared rate-limit and challenge budgets behind a reverse proxy or NAT, and the
+ability to sign in to a key-enrolled account with a leaked fallback password.
 
 Published upstream advisories remain available from
 [GitHub Security Advisories](https://github.com/filebrowser/filebrowser/security/advisories).
-Report an issue in this fork using the included GitHub issue template; do not
-report fork-specific fixes to the archived upstream project.
+Report vulnerabilities affecting this fork privately as described in
+[`SECURITY.md`](SECURITY.md); do not report them to the archived upstream project.
 
 For deployment:
 
@@ -31,10 +38,11 @@ For deployment:
   See [`docs/command-execution.md`](docs/command-execution.md).
 - **Run it unprivileged in the supplied hardened Compose profile**, mounting only
   the directory intended for service. See [`docs/deployment.md`](docs/deployment.md).
-- **Record the source commit, image identity, and acceptance evidence for each
-  release.** For GHCR packages, use the version tag and index digest for release
-  provenance and rollback. `latest` is a mutable shortcut to the most recently
-  published stable index; automatic updates remain an operator decision.
+- **Record the source commit, immutable image ID, architecture, and exact unit,
+  browser, and restore tests run for each release.** For GHCR packages, record
+  the version tag and index digest for release provenance and rollback.
+  `latest` is a mutable alias for the most recently published stable index;
+  automatic updates remain an operator decision.
 
 ## Documentation
 
