@@ -57,11 +57,12 @@ with `filebrowser config set --webauthn.origin=` while stopped.
 
 Under **Settings → Profile → Security keys**, confirm your current password
 and register a key. New keys are created as discoverable credentials
-(`residentKey: required`) with an account-bound user handle. The browser or
-authenticator must be able to store a discoverable credential; registration
-fails if it cannot. With the first key, `requireSecurityKey` is enabled
-automatically and existing sessions become invalid. Register a backup key as
-soon as possible.
+(`residentKey: required`) with a random user handle that is stored per account.
+The handle is generated with `crypto/rand` and is not derived from the account
+ID, so it cannot be computed for other accounts. The browser or authenticator
+must be able to store a discoverable credential; registration fails if it
+cannot. With the first key, `requireSecurityKey` is enabled automatically and
+existing sessions become invalid. Register a backup key as soon as possible.
 
 At sign-in, choose **Sign in with a security key**. You do **not** need to
 enter a username: the browser offers the discoverable passkey for this site and
@@ -88,11 +89,17 @@ send `PUT /api/users/{id}` with `what: "user"`,
 ### Upgrading from older releases
 
 Key sign-in is now usernameless and uses only discoverable credentials.
-Credentials registered by older releases are **not discoverable**, so they no
-longer work with **Sign in with a security key**. The old key cannot be used to
-recover the account. After signing in with a password, register a new key; the
-new registration replaces the old key for usernameless sign-in. Keep a backup
-key so that losing one authenticator does not lock you out.
+Credentials registered by older releases **cannot be used for usernameless
+sign-in**. They were not registered with `residentKey: required`, so the
+authenticator does not offer them without a username and does not return a
+usable user handle; the stored old handle then fails the server's handle
+comparison. Whether an authenticator really created a discoverable credential
+cannot be verified server-side; the server can only require it in the
+registration options and match the stored random handle at sign-in. The old key
+cannot be used to recover the account. After signing in with a password,
+register a new key; the new registration replaces the old key for usernameless
+sign-in. Keep a backup key so that losing one authenticator does not lock you
+out.
 
 ### Recovery for key-only accounts
 
@@ -132,9 +139,17 @@ access. Sensitive account and settings changes still require a fresh key
 confirmation while keys remain registered. A compromised administrator
 account can abuse the recovery path. The WebAuthn login start endpoint no
 longer looks up accounts or returns `allowCredentials`, so it does not reveal
-whether a username has registered keys. The remaining boundary is the upgrade
-itself: old non-discoverable credentials cannot be used for key sign-in and
-must be replaced as described above.
+whether a username has registered keys. The finish endpoint resolves the
+account through a random 32-byte handle that cannot be derived from the account
+ID, so its additional work for an existing account cannot be used to enumerate
+accounts with keys. An unauthenticated caller can still estimate the number of
+stored security states from the scan cost, and the per-peer and global
+challenge limits allow in-progress ceremonies to be displaced, also through
+NAT or shared proxies. Server-side enforcement of discoverability is not
+possible: a client or authenticator that ignores `residentKey: required` can
+produce a credential that never works usernameless. The remaining boundary is
+the upgrade itself: old non-discoverable credentials cannot be used for key
+sign-in and must be replaced as described above.
 
 ## Proxy Header
 

@@ -123,10 +123,17 @@ func (a *testAuthenticator) assertion(t *testing.T, challenge, origin string, ha
 	return raw
 }
 
+func newTestHandle(t *testing.T) []byte {
+	t.Helper()
+	handle, err := users.NewSecurityHandle()
+	require.NoError(t, err)
+	return handle
+}
+
 func enrollTestAuthenticator(t *testing.T, st *storage.Storage, user *users.User, authenticator *testAuthenticator) {
 	t.Helper()
 	require.NoError(t, st.SecurityKeys.Change(user.ID, user.SessionVersion, func(_ *users.User, state *users.SecurityState) error {
-		state.Handle = users.NewSecurityHandle(user.ID)
+		state.Handle = authenticator.handle
 		state.Keys = []users.SecurityKey{{Label: "test", Credential: authenticator.storedCredential(t)}}
 		return nil
 	}))
@@ -151,7 +158,7 @@ func TestWebAuthnLoginStartHidesEnrollment(t *testing.T) {
 	handler, st, set, _ := webauthnTestHandler(t)
 	withKey, err := st.Users.Get("", false, uint(1))
 	require.NoError(t, err)
-	authenticator := newTestAuthenticator(t, []byte("resident-credential"), users.NewSecurityHandle(withKey.ID))
+	authenticator := newTestAuthenticator(t, []byte("resident-credential"), newTestHandle(t))
 	enrollTestAuthenticator(t, st, withKey, authenticator)
 	require.NoError(t, st.Users.Save(&users.User{Username: "password-only", Password: "pw"}))
 
@@ -192,7 +199,7 @@ func TestWebAuthnUsernamelessLogin(t *testing.T) {
 	handler, st, set, _ := webauthnTestHandler(t)
 	account, err := st.Users.Get("", false, uint(1))
 	require.NoError(t, err)
-	authenticator := newTestAuthenticator(t, []byte("resident-credential"), users.NewSecurityHandle(account.ID))
+	authenticator := newTestAuthenticator(t, []byte("resident-credential"), newTestHandle(t))
 	enrollTestAuthenticator(t, st, account, authenticator)
 
 	start := webauthnTestCall(handler, "start", set.WebAuthnOrigin, "192.0.2.21:123", map[string]string{})
@@ -210,21 +217,23 @@ func TestWebAuthnUsernamelessLoginRejectsWrongOrMissingUserHandle(t *testing.T) 
 	handler, st, set, _ := webauthnTestHandler(t)
 	alice, err := st.Users.Get("", false, uint(1))
 	require.NoError(t, err)
-	aliceAuth := newTestAuthenticator(t, []byte("alice-credential"), users.NewSecurityHandle(alice.ID))
+	aliceAuth := newTestAuthenticator(t, []byte("alice-credential"), newTestHandle(t))
 	enrollTestAuthenticator(t, st, alice, aliceAuth)
 	bob := &users.User{Username: "bob", Password: "pw"}
 	require.NoError(t, st.Users.Save(bob))
 	bob, err = st.Users.Get("", false, bob.ID)
 	require.NoError(t, err)
-	bobAuth := newTestAuthenticator(t, []byte("bob-credential"), users.NewSecurityHandle(bob.ID))
+	bobAuth := newTestAuthenticator(t, []byte("bob-credential"), newTestHandle(t))
 	enrollTestAuthenticator(t, st, bob, bobAuth)
 	legacyHandle := make([]byte, 32)
 	binary.BigEndian.PutUint64(legacyHandle, uint64(alice.ID))
 	copy(legacyHandle[8:], bytes.Repeat([]byte{0x5a}, 24))
+	require.NotEqual(t, aliceAuth.handle, bobAuth.handle, "each account needs its own handle")
+	require.NotEqual(t, legacyHandle, aliceAuth.handle, "the handle must not encode the account ID")
 
 	for name, handle := range map[string][]byte{
 		"missing": nil,
-		"unknown": users.NewSecurityHandle(999),
+		"unknown": newTestHandle(t),
 		"other":   bobAuth.handle,
 		"legacy":  legacyHandle,
 	} {
@@ -245,7 +254,7 @@ func TestWebAuthnLoginFinishFailuresAreUniform(t *testing.T) {
 	handler, st, set, _ := webauthnTestHandler(t)
 	account, err := st.Users.Get("", false, uint(1))
 	require.NoError(t, err)
-	authenticator := newTestAuthenticator(t, []byte("resident-credential"), users.NewSecurityHandle(account.ID))
+	authenticator := newTestAuthenticator(t, []byte("resident-credential"), newTestHandle(t))
 	enrollTestAuthenticator(t, st, account, authenticator)
 
 	consume := func(t *testing.T) string {

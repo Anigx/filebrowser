@@ -1,9 +1,7 @@
 package users
 
 import (
-	"bytes"
-	"crypto/sha256"
-	"encoding/binary"
+	"crypto/rand"
 	"errors"
 	"time"
 
@@ -13,34 +11,24 @@ import (
 const MaxSecurityKeys = 5
 const MaxSecurityKeyUsernameBytes = 256
 
-const securityHandleSize = 32
-const securityHandleDomain = "filebrowser:webauthn:handle:"
+const SecurityHandleSize = 32
 
-// NewSecurityHandle returns the stable WebAuthn user handle for an account.
-// The handle is derived from the account ID, so a discoverable assertion can
-// resolve its account without a username or a second index.
-func NewSecurityHandle(id uint) []byte {
-	handle := make([]byte, securityHandleSize)
-	binary.BigEndian.PutUint64(handle, uint64(id))
-	sum := sha256.Sum256(append([]byte(securityHandleDomain), handle[:8]...))
-	copy(handle[8:], sum[:securityHandleSize-8])
-	return handle
+// NewSecurityHandle returns a fresh random WebAuthn user handle.
+// A handle is stored per account and must not be derivable from the account ID,
+// because a deterministic handle lets anyone compute the handles of all
+// accounts and use response timing to learn which accounts registered keys.
+func NewSecurityHandle() ([]byte, error) {
+	handle := make([]byte, SecurityHandleSize)
+	if _, err := rand.Read(handle); err != nil {
+		return nil, err
+	}
+	return handle, nil
 }
 
-// SecurityHandleID returns the account ID encoded in a WebAuthn user handle.
-// It rejects random legacy handles, which cannot be used for usernameless login.
-func SecurityHandleID(handle []byte) (uint, bool) {
-	if len(handle) != securityHandleSize {
-		return 0, false
-	}
-	id := binary.BigEndian.Uint64(handle[:8])
-	if id == 0 || id > uint64(^uint(0)) {
-		return 0, false
-	}
-	if !bytes.Equal(handle, NewSecurityHandle(uint(id))) {
-		return 0, false
-	}
-	return uint(id), true
+// ValidSecurityHandle reports whether handle has the size of a generated
+// handle. It does not establish that any account owns the handle.
+func ValidSecurityHandle(handle []byte) bool {
+	return len(handle) == SecurityHandleSize
 }
 
 var (
@@ -57,7 +45,7 @@ type SecurityKey struct {
 
 type SecurityState struct {
 	Epoch  uint64 // Invalidates sessions and ceremonies after account changes.
-	Handle []byte // Stable WebAuthn user handle while keys are enrolled.
+	Handle []byte // Random WebAuthn user handle while keys are enrolled.
 	Keys   []SecurityKey
 	// RetiredHash prevents legacy accounts from reusing their retired password.
 	RetiredHash string
@@ -75,6 +63,9 @@ func (s SecurityState) RequiresSecurityKey() bool {
 type SecurityStore interface {
 	Get(userID uint) (SecurityState, error)
 	Any() (bool, error)
+	// FindByHandle scans stored security states for the account that owns a
+	// WebAuthn user handle. It returns no match for missing or legacy handles.
+	FindByHandle(handle []byte) (userID uint, ok bool, err error)
 	Change(userID uint, epoch uint64, apply func(*User, *SecurityState) error) error
 	UpdateCredential(userID uint, epoch uint64, previous, verified webauthn.Credential) error
 	ChangeApproved(approval WriteApproval, id uint, apply func(*User, *SecurityState) error) error

@@ -123,12 +123,32 @@ misleading.
   former enrollment oracle through this endpoint is therefore closed.
 - The new boundary is the credential type: key sign-in requires a discoverable
   (resident) credential registered with this release. Credentials registered by
-  older releases are not discoverable and cannot be used with
-  `POST /api/webauthn/login/start`. Key-only accounts that relied on such a
+  older releases cannot be used for usernameless sign-in: they were not
+  registered as resident credentials, so the authenticator does not return
+  their user handle and the server's handle comparison fails. Whether an
+  authenticator actually created a discoverable credential cannot be verified
+  server-side; the server only requires it in the registration options and
+  matches the stored handle at sign-in. Key-only accounts that relied on such a
   credential must be recovered offline with
   `users recover-password` (or by an administrator reset), then sign in with a
   password and register a new key. See
   [Recovery for key-only accounts](authentication.md#recovery-for-key-only-accounts).
+- WebAuthn user handles are 32 random bytes from `crypto/rand`, generated per
+  account and stored in its security state. They are not derived from the
+  account ID and cannot be predicted for another account. `login/finish`
+  resolves the account by scanning all stored security states for the exact
+  handle; the scan does not stop at a match, so the order of accounts does not
+  leak through timing. The extra signature work for a known account therefore
+  does not allow enumeration of accounts with keys, because an attacker cannot
+  guess a valid handle. An unauthenticated caller can still estimate the total
+  number of stored security states from the scan cost. Legacy or missing handles
+  never match and are rejected with the same `403` response.
+- Server-side enforcement of discoverability is not possible: a client or
+  authenticator that ignores `residentKey: required` can register a credential
+  that the server accepts but that never appears for usernameless sign-in.
+  Challenges for usernameless sign-in are limited per peer (2) and by the
+  global cap described below, so an attacker can displace in-progress
+  ceremonies, including through NAT or a shared reverse proxy.
 - Password login allows 10 attempts per minute per direct peer IP and 20 per
   minute per normalized username, regardless of WebAuthn or CAPTCHA. A successful
   password login clears the username budget; it still uses one peer attempt.
