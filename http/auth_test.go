@@ -245,17 +245,17 @@ func TestKeyEnrollmentRevokesSession(t *testing.T) {
 		}}
 		return nil
 	}))
-	checkFallbackAndRevocation := func() {
-		require.Equal(t, http.StatusOK, login().Code)
+	checkKeyRequirementAndRevocation := func() {
+		require.Equal(t, http.StatusForbidden, login().Code)
 		require.Equal(t, http.StatusForbidden, call(loginHandler(time.Hour), http.MethodPost, "", `{"username":"alice","password":"wrong"}`).Code)
 		require.Equal(t, http.StatusUnauthorized, call(protected, http.MethodGet, token, "").Code)
 		require.Equal(t, http.StatusUnauthorized, call(renewHandler(time.Hour), http.MethodPost, token, "").Code)
 	}
-	checkFallbackAndRevocation()
+	checkKeyRequirementAndRevocation()
 	require.NoError(t, db.Close())
 	db, err = storm.Open(path)
 	require.NoError(t, err)
 	st, err = bolt.NewStorage(db)
 	require.NoError(t, err)
-	checkFallbackAndRevocation()
+	checkKeyRequirementAndRevocation()
 }

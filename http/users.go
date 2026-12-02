@@ -13,6 +13,7 @@ import (
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
 
+	"github.com/filebrowser/filebrowser/v2/audit"
 	"github.com/filebrowser/filebrowser/v2/auth"
 	fberrors "github.com/filebrowser/filebrowser/v2/errors"
 	"github.com/filebrowser/filebrowser/v2/users"
@@ -176,6 +177,9 @@ var userPostHandler = withAdmin(func(w http.ResponseWriter, r *http.Request, d *
 	if len(req.Which) != 0 {
 		return http.StatusBadRequest, nil
 	}
+	if req.Data.RequireSecurityKey {
+		return http.StatusBadRequest, nil
+	}
 
 	if req.Data.Password == "" {
 		return http.StatusBadRequest, fberrors.ErrEmptyPassword
@@ -221,10 +225,22 @@ var userPutHandler = withSelfOrAdmin(func(w http.ResponseWriter, r *http.Request
 	}
 
 	target := d.raw.(uint)
+	if req.Data.ID != target {
+		return http.StatusBadRequest, nil
+	}
 	var targetUser *users.User
 	needsProof := len(req.Which) == 0
+	updateKeyRequirement := false
 	for _, field := range req.Which {
 		switch strings.ToLower(field) {
+		case "requiresecuritykey":
+			if len(req.Which) != 1 {
+				return http.StatusBadRequest, nil
+			}
+			if d.keyAuth == nil || !d.user.HasSecurityKeys || d.user.ID == target && d.user.LockPassword {
+				return http.StatusForbidden, nil
+			}
+			updateKeyRequirement, needsProof = true, true
 		case "locale", "hidedotfiles", "singleclick", "redirectaftercopymove", "dateformat", "aceeditortheme", "viewmode", "sorting":
 		default:
 			needsProof = true
@@ -236,13 +252,17 @@ var userPutHandler = withSelfOrAdmin(func(w http.ResponseWriter, r *http.Request
 			return errToStatus(err), err
 		}
 		req.Data.SessionVersion = targetUser.SessionVersion
-		if code, err := authorizeUserChange(d, "update-user", target, targetUser.SessionVersion, req.CurrentPassword, req.Proof); code != 0 {
+		action := "update-user"
+		if updateKeyRequirement {
+			action = "update-key-requirement"
+		}
+		if code, err := authorizeUserChange(d, action, target, targetUser.SessionVersion, req.CurrentPassword, req.Proof); code != 0 {
 			return code, err
 		}
 	}
 
-	if req.Data.ID != d.raw.(uint) {
-		return http.StatusBadRequest, nil
+	if updateKeyRequirement {
+		req.Which[0] = "RequireSecurityKey"
 	}
 
 	for _, field := range req.Which {
@@ -320,5 +340,12 @@ var userPutHandler = withSelfOrAdmin(func(w http.ResponseWriter, r *http.Request
 		return http.StatusInternalServerError, err
 	}
 
+	if updateKeyRequirement {
+		change := "require-security-key"
+		if !req.Data.RequireSecurityKey {
+			change = "allow-password-login"
+		}
+		d.recordEntry(r, audit.Entry{Action: audit.ActionUserUpdate, Path: targetUser.Username, Destination: change, Success: true}, d.user)
+	}
 	return http.StatusOK, nil
 })

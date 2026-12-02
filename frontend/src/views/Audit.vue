@@ -263,6 +263,7 @@ const actions = [
   "delete",
   "login",
   "logout",
+  "user-update",
 ];
 
 const entries = ref<IAuditEntry[]>([]);

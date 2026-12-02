@@ -248,7 +248,7 @@ def check_hanging_requests(browser, base, password):
         expect(page.get_by_role("button", name="Try again")).to_be_enabled()
         choose_password_login(page)
         submit_password(page, password)
-        page.wait_for_url("**/files/**")
+        expect(page.get_by_role("alert")).to_contain_text("Wrong credentials")
     finally:
         page.close()
 
@@ -274,8 +274,7 @@ def check_late_login_token(user, base, password):
     assert not user.evaluate("localStorage.getItem('jwt')")
     choose_password_login(user)
     submit_password(user, password)
-    user.wait_for_url("**/files/**")
-    user.evaluate("localStorage.removeItem('jwt')")
+    expect(user.get_by_role("alert")).to_contain_text("Wrong credentials")
 
 
 def occupy_login_slots(port, prefix, username):
@@ -407,6 +406,13 @@ def run():
                         }).status == 403
                         assert legacy.request.post(base + "/api/login", data={
                             "username": "fixture-legacy", "password": new_password
+                        }).status == 403
+                        login(legacy, "fixture-legacy")
+                        legacy.goto(base + "/settings/profile")
+                        legacy.get_by_role("button", name="Allow password sign-in").click()
+                        legacy.wait_for_url("**/login")
+                        assert legacy.request.post(base + "/api/login", data={
+                            "username": "fixture-legacy", "password": new_password
                         }).ok
                         legacy.close()
 
@@ -414,8 +420,13 @@ def run():
                     admin = browser.new_page(locale="en-US")
                     cdp, primary = install_key(user)
                     login(user, "fixture-user", user_password)
-                    add_key(user, base, "Primary key", user_password)
+                    user.goto(base + "/settings/profile")
+                    expect(user.get_by_text("Registering your first security key disables password sign-in", exact=False)).to_be_visible()
+                    with user.expect_response("**/api/webauthn/register/start") as registration:
+                        add_key(user, base, "Primary key", user_password)
+                    assert registration.value.json()["requireSecurityKey"] is True
                     password_body = {"username": "fixture-user", "password": user_password}
+                    assert user.request.post(base + "/api/login", data=password_body).status == 403
 
                     canceled = browser.new_page(locale="en-US")
                     canceled.add_init_script("""
@@ -436,7 +447,7 @@ def run():
                     expect(canceled.get_by_role("alert")).to_contain_text("canceled or timed out")
                     choose_password_login(canceled)
                     submit_password(canceled, user_password)
-                    canceled.wait_for_url("**/files/**")
+                    expect(canceled.get_by_role("alert")).to_contain_text("Wrong credentials")
                     canceled.close()
 
                     unsupported = browser.new_page(locale="en-US")
@@ -447,7 +458,7 @@ def run():
                     unsupported.get_by_placeholder("Username", exact=True).fill("fixture-user")
                     unsupported.get_by_placeholder("Password", exact=True).fill(user_password)
                     unsupported.get_by_role("button", name="Login", exact=True).click()
-                    unsupported.wait_for_url("**/files/**")
+                    expect(unsupported.get_by_role("alert")).to_contain_text("Wrong credentials")
                     unsupported.close()
 
                     check_hanging_requests(browser, base, user_password)
@@ -494,16 +505,30 @@ def run():
                     admin.get_by_label("Your Current Password", exact=True).fill(admin_password)
                     admin.locator("section").get_by_role("button", name="Remove key", exact=True).last.click()
                     expect(row).to_have_count(0)
-                    assert user.request.post(base + "/api/login", data=password_body).ok
+                    assert user.request.post(base + "/api/login", data=password_body).status == 403
 
                     install_key(admin)
                     add_key(admin, base, "Admin key", admin_password)
+                    login(admin, "fixture-admin")
+                    admin.goto(base + "/settings/profile")
+                    admin.get_by_role("button", name="Allow password sign-in").click()
+                    admin.wait_for_url("**/login")
                     check_admin_proofs(admin, base, admin_password, operator_password, new_password)
                     login(admin, "fixture-admin")
                     user.evaluate("localStorage.removeItem('jwt')")
                     login(user, "fixture-user")
                     stale_token = user.evaluate("localStorage.getItem('jwt')")
                     admin.goto(base + "/settings/users/2")
+                    admin.get_by_role("button", name="Allow password sign-in").click()
+                    expect(admin.get_by_text("This account can sign in with a security key or a password.")).to_be_visible()
+                    assert user.request.get(base + "/api/users/2", headers={"X-Auth": stale_token}).status == 401
+                    assert user.request.post(base + "/api/login", data=password_body).ok
+                    admin.get_by_role("button", name="Require security key").click()
+                    expect(admin.get_by_text("A security key is required to sign in.", exact=False)).to_be_visible()
+                    assert user.request.post(base + "/api/login", data=password_body).status == 403
+                    user.evaluate("localStorage.removeItem('jwt')")
+                    login(user, "fixture-user")
+                    stale_token = user.evaluate("localStorage.getItem('jwt')")
                     admin.get_by_role("button", name="Reset security keys").click()
                     reset = admin.locator("form").filter(has=admin.get_by_role("button", name="Remove all keys"))
                     expect(reset.locator("input[type=password]")).to_have_count(0)

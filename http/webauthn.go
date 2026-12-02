@@ -81,11 +81,12 @@ type keyFinishRequest struct {
 }
 
 type keyStartResponse struct {
-	ID        string `json:"id"`
-	PublicKey any    `json:"publicKey"`
+	ID                 string `json:"id"`
+	PublicKey          any    `json:"publicKey"`
+	RequireSecurityKey *bool  `json:"requireSecurityKey,omitempty"`
 }
 
-func (a *securityKeyAuth) start(w http.ResponseWriter, r *http.Request, challenge keyChallenge, options any) (int, error) {
+func (a *securityKeyAuth) start(w http.ResponseWriter, r *http.Request, challenge keyChallenge, response keyStartResponse) (int, error) {
 	id, err := a.cache.put(challenge, auth.WebAuthnTimeout)
 	if errors.Is(err, errKeyChallengeCapacity) {
 		return http.StatusTooManyRequests, nil
@@ -93,7 +94,8 @@ func (a *securityKeyAuth) start(w http.ResponseWriter, r *http.Request, challeng
 	if err != nil {
 		return http.StatusInternalServerError, err
 	}
-	return renderJSON(w, r, keyStartResponse{ID: id, PublicKey: options})
+	response.ID = id
+	return renderJSON(w, r, response)
 }
 
 func (a *securityKeyAuth) beginAssertion(w http.ResponseWriter, r *http.Request, c keyChallenge, user webAuthnUser) (int, error) {
@@ -102,7 +104,7 @@ func (a *securityKeyAuth) beginAssertion(w http.ResponseWriter, r *http.Request,
 		return http.StatusForbidden, nil
 	}
 	c.session = *session
-	return a.start(w, r, c, options.Response)
+	return a.start(w, r, c, keyStartResponse{PublicKey: options.Response})
 }
 
 func (a *securityKeyAuth) loginMethod(w http.ResponseWriter, r *http.Request, _ *data) (int, error) {
@@ -211,7 +213,7 @@ func keyOperationAllowed(user *users.User, op keyAction) bool {
 	switch op.Action {
 	case "create-user", "update-settings":
 		return op.TargetID == 0 && op.KeyID == "" && user.Perm.Admin
-	case "delete-user", "update-user":
+	case "delete-user", "update-user", "update-key-requirement":
 		return op.TargetID != 0 && op.KeyID == "" && (op.TargetID == user.ID || user.Perm.Admin)
 	case "add-key":
 		return op.TargetID == user.ID && op.KeyID == ""
@@ -347,7 +349,8 @@ func (a *securityKeyAuth) registerStart(w http.ResponseWriter, r *http.Request, 
 	}
 	c := keyChallenge{purpose: "register", actorID: d.user.ID, actorEpoch: state.Epoch,
 		sessionID: d.sessionID, label: label, session: *session, handle: state.Handle}
-	return a.start(w, r, c, options.Response)
+	requireKey := len(state.Keys) == 0 || state.RequiresSecurityKey()
+	return a.start(w, r, c, keyStartResponse{PublicKey: options.Response, RequireSecurityKey: &requireKey})
 }
 
 func (a *securityKeyAuth) registerFinish(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
@@ -401,9 +404,10 @@ func (a *securityKeyAuth) list(w http.ResponseWriter, r *http.Request, d *data) 
 		result = append(result, keySummary{base64.RawURLEncoding.EncodeToString(key.Credential.ID), key.Label, key.CreatedAt})
 	}
 	return renderJSON(w, r, struct {
-		Keys             []keySummary `json:"keys"`
-		PasswordFallback bool         `json:"passwordFallback"`
-	}{result, state.PasswordFallback})
+		Keys               []keySummary `json:"keys"`
+		PasswordFallback   bool         `json:"passwordFallback"`
+		RequireSecurityKey bool         `json:"requireSecurityKey"`
+	}{result, state.PasswordFallback, state.RequiresSecurityKey()})
 }
 
 func (a *securityKeyAuth) remove(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
@@ -467,6 +471,9 @@ func (a *securityKeyAuth) remove(w http.ResponseWriter, r *http.Request, d *data
 	})
 	if err != nil {
 		return securityKeyChangeError(err)
+	}
+	if req.KeyID == "" {
+		d.recordEntry(r, audit.Entry{Action: audit.ActionUserUpdate, Path: r.URL.Path, Destination: "reset-security-keys", Success: true}, d.user)
 	}
 	return http.StatusNoContent, nil
 }

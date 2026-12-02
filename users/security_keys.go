@@ -30,6 +30,13 @@ type SecurityState struct {
 	RetiredHash string
 	// PasswordFallback is absent (false) in legacy data.
 	PasswordFallback bool
+	// AllowPasswordLogin is an explicit opt-in for enrolled accounts. The zero
+	// value also protects accounts enrolled before this policy was introduced.
+	AllowPasswordLogin bool
+}
+
+func (s SecurityState) RequiresSecurityKey() bool {
+	return len(s.Keys) != 0 && !s.AllowPasswordLogin
 }
 
 type SecurityStore interface {

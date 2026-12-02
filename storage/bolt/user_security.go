@@ -117,9 +117,11 @@ func (s userSecurityBackend) change(id uint, epoch uint64, approval *users.Write
 			}
 			state.Handle, state.RetiredHash = nil, ""
 			state.PasswordFallback = false
+			state.AllowPasswordLogin = false
 		case len(previousState.Keys) == 0:
 			user.Password = previousHash
 			state.PasswordFallback = previousHash != ""
+			state.AllowPasswordLogin = false
 			state.RetiredHash = ""
 		default:
 			state.Handle = previousState.Handle
