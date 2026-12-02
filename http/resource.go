@@ -83,10 +83,13 @@ var resourceGetHandler = withUser(func(w http.ResponseWriter, r *http.Request, d
 // before the stale upload entry is invalidated.
 func withUploadCacheLease(cache UploadCache, next handleFunc) handleFunc {
 	return withUser(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
-		return withUploadLease(r.Context(), cache, func() (int, error) {
+		return withUploadLease(r.Context(), d.server.Root, cache, func(check uploadFence) (int, error) {
 			var realPath string
 			if file, err := files.NewFileInfo(&files.FileOptions{Fs: d.user.Fs, Path: slashClean(r.URL.Path), Modify: d.user.Perm.Modify, Expand: false, ReadHeader: false, Checker: d}); err == nil {
 				realPath = file.RealPath()
+			}
+			if err := check(); err != nil {
+				return http.StatusConflict, err
 			}
 			status, err := next(w, r, d)
 			if status < http.StatusBadRequest && realPath != "" {
