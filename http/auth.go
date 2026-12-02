@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -130,6 +131,7 @@ func withAdmin(fn handleFunc) handleFunc {
 }
 
 func loginHandler(tokenExpireTime time.Duration) handleFunc {
+	budget := passwordLoginBudget{attempts: newLoginAttempts()}
 	return func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
 		if r.Body != nil {
 			r.Body = http.MaxBytesReader(w, r.Body, maxAuthBodySize)
@@ -141,16 +143,21 @@ func loginHandler(tokenExpireTime time.Duration) handleFunc {
 		}
 
 		var user *users.User
-		if jsonAuth, ok := auther.(*auth.JSONAuth); d.keyAuth != nil && ok {
+		var retryAfter time.Duration
+		jsonAuth, passwordLogin := auther.(*auth.JSONAuth)
+		if passwordLogin {
 			w.Header().Set("Cache-Control", "no-store")
 			user, err = jsonAuth.AuthWithRateLimit(r, d.store.Users, d.server, func(username string) bool {
-				return d.keyAuth.cache.allowLogin(r.RemoteAddr, username)
+				retryAfter = budget.take(r.RemoteAddr, username, time.Now())
+				return retryAfter == 0
 			})
 		} else {
 			user, err = auther.Auth(r, d.store.Users, d.settings, d.server)
 		}
 		switch {
 		case errors.Is(err, auth.ErrLoginRateLimited):
+			seconds := (retryAfter + time.Second - 1) / time.Second
+			w.Header().Set("Retry-After", strconv.FormatInt(int64(seconds), 10))
 			d.recordEntry(r, audit.Entry{Action: audit.ActionLogin}, nil)
 			return http.StatusTooManyRequests, nil
 		case errors.Is(err, os.ErrPermission):
@@ -162,7 +169,11 @@ func loginHandler(tokenExpireTime time.Duration) handleFunc {
 		}
 
 		status, err := printToken(w, d, user, tokenExpireTime, "")
-		d.recordEntry(r, audit.Entry{Action: audit.ActionLogin, Success: status == 0 && err == nil}, user)
+		success := status == 0 && err == nil
+		if success && passwordLogin {
+			budget.resetAccount(user.Username)
+		}
+		d.recordEntry(r, audit.Entry{Action: audit.ActionLogin, Success: success}, user)
 		return status, err
 	}
 }

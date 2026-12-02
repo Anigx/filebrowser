@@ -16,26 +16,29 @@ remain disabled unless their documented preconditions are met.
 
 ## Advisory-to-fix-to-test matrix
 
-The rows below are published upstream advisories addressed by the fork.
-The regression evidence identifies the
-behavior exercised by tests; those tests must pass before a release. Advisory
+The rows below are the published upstream advisories addressed by the fork.
+The regression evidence identifies the behavior exercised by tests; those tests
+must pass before a release. Advisory
 severity and wording are owned by the upstream GitHub advisory records.
 
 | Advisory | Fork mitigation | Regression evidence |
 | --- | --- | --- |
 | [GHSA-c4fr-5f24-4wrj](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-c4fr-5f24-4wrj) | Rejects directory uploads and never recursively cleans up a failed file write. | `TestResourcePostDirectoryDoesNotBypassDeletePermission` in `http/security_regression_test.go` |
-| [GHSA-7w29-q235-57m9](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-7w29-q235-57m9) | Evaluates rules for both an in-scope symlink alias and its resolved in-scope target. | `TestRuleDeniesInScopeSymlinkAliasToProtectedTarget` in `http/rules_path_test.go` |
+| [GHSA-7w29-q235-57m9](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-7w29-q235-57m9) | Evaluates rules for both an authenticated in-scope symlink alias and its resolved target. Public directory shares rooted at an in-scope symlink use the resolved directory and retain rules for both the alias and the target tree. | `TestRuleDeniesInScopeSymlinkAliasToProtectedTarget` in `http/rules_path_test.go`; `TestPublicSymlinkShareKeepsOwnerRules` in `http/public_symlink_test.go` |
+| [GHSA-77x8-73f4-5485](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-77x8-73f4-5485) | Checks rules for the tree that a recursive copy follows through its source root, including the corresponding destination paths, before copying. The rename-to-copy fallback uses the same check. | `TestCopyTreeRulesCoverSymlinkRoot` in `http/rules_path_test.go` |
 | [GHSA-39cx-23x9-5c8p](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-39cx-23x9-5c8p) | Requires server-side execution to be enabled and the user to have execute permission before WebSocket upgrade; bounds command input. | `TestCommandEndpointRejectsBeforeWebSocketUpgrade` in `http/security_regression_test.go` checks rejection with both execution gates disabled. The input bound is not covered by this test. |
 | [GHSA-jvpw-637p-h3pw](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-jvpw-637p-h3pw) | Event hook values are supplied exclusively through the environment. The runner rejects the legacy shell wrapper and variable interpolation into configured arguments. | `TestEventHookPassesLiteralValuesThroughEnvironment` and `TestEventHookRejectsLegacyInterpolation` in `runner/runner_test.go` |
 | [GHSA-8c9q-7855-wfxq](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-8c9q-7855-wfxq) | The command endpoint rejects legacy shell mode and checks the exact target executable against the user's allowlist before launching it with separate arguments. | `TestCommandEndpointRejectsLegacyShellMode` in `http/commands_test.go` |
 | [GHSA-448h-jr2h-3vhp](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-448h-jr2h-3vhp) | Limits subtitle/text conversion reads and checks for regular files before and after opening a source. | `TestSubtitleFileHandlerRejectsOversizedSource` and `TestSubtitleFileHandlerRejectsObjectReplacedAfterStat` in `http/security_regression_test.go` check the subtitle size limit and rejection of a source replaced by a directory before the handler opens it. |
-| [GHSA-8q5j-8wcr-8v2v](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-8q5j-8wcr-8v2v) | Skips FIFOs before opening them during archive creation (`http/raw.go`). | `TestRawArchiveSkipsFIFO` in `http/raw_fifo_unix_test.go` |
+| [GHSA-8q5j-8wcr-8v2v](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-8q5j-8wcr-8v2v) | Public and authenticated direct downloads reject non-regular files and symlinks to them before opening; archives omit these entries. | `TestRawArchiveSkipsFIFO` and `TestDirectDownloadRejectsFIFO` in `http/raw_fifo_unix_test.go` use real FIFOs and verify both direct paths, symlink handling, and regular-file downloads. |
+| [GHSA-7xqm-7738-642x](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-7xqm-7738-642x) | JSON and `X-Encoding` text reads share a 10 MiB limit on actual bytes read, plus one byte to detect overflow. If a file grows past the limit after the metadata check, the request returns HTTP 413 without serving the text. | `TestResourceTextRejectsFileThatGrowsAfterStat` in `http/resource_read_limit_test.go` checks both response paths and counts bytes read. |
 | [GHSA-r6pg-pg54-rcr5](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-r6pg-pg54-rcr5) | Revokes public shares across users at or below the affected path before resource or TUS deletion. If revocation fails, the server logs the error, returns HTTP 500 and skips the filesystem deletion. | `TestResourceMutationsRevokeShares` and `TestResourceMutationsAbortOnShareRevocationError` (`delete`, `tus-delete`); `TestResourceShareRevocationThroughSymlinks`; `TestShareCreationRechecksPathAfterResourceDeletion` in `http/share_test.go` |
 | [GHSA-m8v4-4w34-rrvf](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-m8v4-4w34-rrvf) | Revokes public shares across users at or below the original path before renaming, including files created via TUS. If revocation fails, the server logs the error, returns HTTP 500 and skips the filesystem move. | `TestResourceMutationsRevokeShares` and `TestResourceMutationsAbortOnShareRevocationError` (`rename`, `rename-tus-upload`) in `http/share_test.go` |
 | [GHSA-4r8p-gqj2-mwgm](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-4r8p-gqj2-mwgm) | Serializes upload lifecycle mutations, validates object identity, and caps chunk progression at declared length. | `TestTusPatchEnforcesUploadLength`, `TestTusUnknownLengthChunkRollbackAndBoundary`, and `TestTusLifecycleMutationsCannotRebindReplacement` |
 | [GHSA-v7vv-5wj2-gfcj](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-v7vv-5wj2-gfcj) | Persists per-token JTI sessions, validates them on each request, supports single-token logout, atomic renewal rotation, and user session epochs. | `TestJWTSessionLogoutAndRenewalRotation` and `TestSessionsPersistAndRotateAtomically` |
 | [GHSA-xqp3-jq6g-x3qm](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-xqp3-jq6g-x3qm) | Accepts proxy-auth identity headers only from explicitly configured peer IP/CIDR ranges. | `TestProxySessionExpiryAndReauthentication` in `http/auth_test.go` checks login from trusted and untrusted peers with the identity header. |
 | [GHSA-6759-996p-gpj6](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-6759-996p-gpj6) | Selbstregistrierung erfordert `createUserDir` und leitet den Scope unabhängig von `defaults.scope` aus dem Benutzerverzeichnis ab. Admin- und Ausführungsrechte bleiben aus. | `TestSignupScopeContainment` und `TestSignupRejectsCollidingNormalizedScope` in `http/auth_test.go` |
+| [GHSA-cm2r-rg7r-p7gg](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-cm2r-rg7r-p7gg) | Limits password login attempts per direct peer IP and normalized username, including unknown names, with HTTP 429 and `Retry-After` even without WebAuthn or CAPTCHA. A successful password login resets the account budget. | `TestPasswordLoginBudget` and `TestPasswordLoginBudgetNameTableCapacity` in `http/login_attempts_test.go` |
 
 ## Command and hook execution
 
@@ -84,31 +87,39 @@ misleading.
   built-in file mutation. This does not account for out-of-band filesystem or
   account changes, separate paths to the same inode (for example hard links),
   or public requests already using a share when it is revoked.
-- `POST /api/webauthn/login/method` meldet bei gültigen Anfragen innerhalb
-  der Rate-Limits einheitlich `200 {"method":"securityKey"}`. Die Antwort
-  beschreibt die Instanz, unabhängig vom Benutzernamen. Der Endpunkt greift
-  auf keine Kontodaten zu, prüft kein CAPTCHA und erzeugt keine Challenge.
-  Die Anmeldeseite ruft ihn nicht mehr auf.
-- Der eigentliche WebAuthn-Start (`POST /api/webauthn/login/start`) bleibt
-  ein Restrisiko: Für bestehende, nicht auffindbare Schlüssel
-  (*non-discoverable credentials*) benötigt der Browser eine Liste der
-  erlaubten Credential-IDs. Daher kann ein Aufrufer innerhalb der
-  Rate-Limits und nach der optionalen CAPTCHA-Prüfung weiterhin erkennen,
-  ob ein Konto Schlüssel registriert hat.
-- The legacy method endpoint and password login each apply a budget of 10 requests/minute
-  per peer IP and 20/minute per tracked normalized username on WebAuthn
-  instances. When the username table is full, an untracked name is subject
-  only to the peer IP budget. The IP is the direct peer, so clients behind
-  a shared reverse proxy share its budget.
-  When the peer table is full, untracked peers receive smaller shared budgets
-  in fixed buckets; a shared bucket can still be exhausted. Monitor 429 rates.
-  Login ceremonies retain their separate IP budget and allow at most
+- `POST /api/webauthn/login/method` consistently returns
+  `200 {"method":"securityKey"}` for valid requests within the rate limits.
+  The response describes the instance regardless of the username. The
+  endpoint does not access account data, verify CAPTCHA, or create a
+  challenge. The login page no longer calls it.
+- The actual WebAuthn start (`POST /api/webauthn/login/start`) remains a
+  residual risk: for existing non-discoverable credentials, the browser
+  needs a list of allowed credential IDs (`allowCredentials`). Within the
+  rate limits and after the optional CAPTCHA verification, callers can
+  therefore still tell whether an account has enrolled keys.
+- Password login allows 10 attempts per minute per direct peer IP and 20 per
+  minute per normalized username, regardless of WebAuthn or CAPTCHA. A successful
+  password login clears the username budget; it still uses one peer attempt.
+  When the bounded username table is full, previously untracked names receive
+  HTTP 429 with `Retry-After` until a slot is available. When the peer table is
+  full, untracked peers use smaller shared budgets in fixed buckets.
+  Forwarded IP headers and trusted-proxy settings do not change the rate-limit
+  key. Clients whose connections arrive from the same reverse proxy or NAT
+  share the peer budget and may receive HTTP 429 because of other users'
+  attempts. Review the proxy topology and rate limits for the expected login
+  traffic and monitor HTTP 429 rates.
+- On WebAuthn instances, the legacy method endpoint retains its own budget of
+  10 requests per minute per direct peer IP and 20 per tracked normalized
+  username. When its username table is full, untracked names are limited only
+  by the peer budget. Its peer table uses the same smaller shared budgets when
+  full. Login ceremonies retain their separate IP budget and allow at most
   8 outstanding challenges per account, 2 from the same peer. A retry from
   that peer replaces its oldest challenge. The server sees the direct peer
   IP, so browsers sharing a NAT or reverse proxy can evict each other's
   in-progress ceremonies. Multiple peers, including one client using
   multiple IPv6 addresses, can still saturate an account's challenge slots.
-- A leaked fallback password can sign in to a key-enrolled account. Bcrypt,
+- A leaked fallback password can sign in to a key-enrolled account if
+  password sign-in has been explicitly enabled for that account. Bcrypt,
   rate limits and optional CAPTCHA protect password sign-in; mutations by an
   enrolled actor still require key confirmation for account management and
   global settings writes, including enabling signup or changing provisioning

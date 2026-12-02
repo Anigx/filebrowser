@@ -22,38 +22,9 @@ import (
 	"github.com/spf13/afero"
 )
 
-const maxTextEncodingBytes = 10 << 20 // 10 MiB
-
-// openRegularFile verifies the object immediately before and after opening it.
-// The second check closes the stat/open race in which a regular file is swapped
-// for a device, FIFO, or directory after FileInfo has classified it. Readers
-// that buffer or parse content must never consume special files.
-func openRegularFile(file *files.FileInfo) (afero.File, error) {
-	info, err := file.Fs.Stat(file.Path)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("refusing non-regular file: %w", fberrors.ErrInvalidRequestParams)
-	}
-
-	fd, err := file.Fs.Open(file.Path)
-	if err != nil {
-		return nil, err
-	}
-	info, err = fd.Stat()
-	if err != nil {
-		_ = fd.Close()
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		_ = fd.Close()
-		return nil, fmt.Errorf("refusing non-regular file: %w", fberrors.ErrInvalidRequestParams)
-	}
-	return fd, nil
-}
-
 var resourceGetHandler = withUser(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
+	encoded := r.Header.Get("X-Encoding") == "true"
+	checksum := r.URL.Query().Get("checksum")
 	file, err := files.NewFileInfo(&files.FileOptions{
 		Fs:         d.user.Fs,
 		Path:       slashClean(r.URL.Path),
@@ -61,18 +32,17 @@ var resourceGetHandler = withUser(func(w http.ResponseWriter, r *http.Request, d
 		Expand:     true,
 		ReadHeader: d.server.TypeDetectionByHeader,
 		Checker:    d,
-		Content:    d.user.Perm.Download,
+		Content:    d.user.Perm.Download && !encoded && checksum == "",
 	})
 	if err != nil {
 		return errToStatus(err), err
 	}
 
-	encoding := r.Header.Get("X-Encoding")
 	if file.IsDir {
 		file.Sorting = d.user.Sorting
 		file.ApplySort()
 		return renderJSON(w, r, file)
-	} else if encoding == "true" {
+	} else if encoded {
 		if !d.user.Perm.Download {
 			return http.StatusAccepted, nil
 		}
@@ -80,27 +50,18 @@ var resourceGetHandler = withUser(func(w http.ResponseWriter, r *http.Request, d
 			return renderJSON(w, r, file)
 		}
 
-		f, err := openRegularFile(file)
+		content, err := file.ReadText()
 		if err != nil {
 			return errToStatus(err), err
-		}
-		defer f.Close()
-
-		data, err := io.ReadAll(io.LimitReader(f, maxTextEncodingBytes+1))
-		if err != nil {
-			return http.StatusInternalServerError, err
-		}
-		if len(data) > maxTextEncodingBytes {
-			return http.StatusRequestEntityTooLarge, nil
 		}
 
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.WriteHeader(http.StatusOK)
-		_, err = w.Write(data)
+		_, err = w.Write(content)
 		return 0, err
 	}
 
-	if checksum := r.URL.Query().Get("checksum"); checksum != "" {
+	if checksum != "" {
 		if !d.user.Perm.Download {
 			return http.StatusAccepted, nil
 		}
@@ -109,11 +70,8 @@ var resourceGetHandler = withUser(func(w http.ResponseWriter, r *http.Request, d
 		if errors.Is(err, fberrors.ErrInvalidOption) {
 			return http.StatusBadRequest, nil
 		} else if err != nil {
-			return http.StatusInternalServerError, err
+			return errToStatus(err), err
 		}
-
-		// do not waste bandwidth if we just want the checksum
-		file.Content = ""
 	}
 
 	return renderJSON(w, r, file)
@@ -357,7 +315,12 @@ func resourcePatchHandler(fileCache FileCache) handleFunc {
 			}
 		}
 
-		if err = checkDescendants(d, src, dst); err != nil {
+		if action == "copy" {
+			err = checkCopyDescendants(d, src, dst)
+		} else {
+			err = checkDescendants(d, src, dst)
+		}
+		if err != nil {
 			return errToStatus(err), err
 		}
 
@@ -371,15 +334,39 @@ func resourcePatchHandler(fileCache FileCache) handleFunc {
 
 // checkDescendants reports an error if the rules deny any path inside the src
 // tree or, when dst is not empty, the location that tree would land on. The
-// handlers only authorize the root of the operation, but copy, rename and
-// delete then recurse through the whole subtree, so a rule denying a descendant
-// of an allowed directory would be bypassed by operating on the parent instead.
+// handlers only authorize the root of the operation, but recursive operations
+// also need to respect rules for the children of allowed directories.
 func checkDescendants(d *data, src, dst string) error {
+	return checkTreeRules(d, d.user.Fs, src, dst)
+}
+
+// Copy follows the root with Stat. Below it, CopyDir classifies directory
+// entries without following links. Use the same distinction when walking rules.
+type copyWalkFs struct {
+	afero.Fs
+	root string
+}
+
+func (f copyWalkFs) LstatIfPossible(name string) (os.FileInfo, bool, error) {
+	if name != f.root {
+		if lstater, ok := f.Fs.(afero.Lstater); ok {
+			return lstater.LstatIfPossible(name)
+		}
+	}
+	info, err := f.Stat(name)
+	return info, false, err
+}
+
+func checkCopyDescendants(d *data, src, dst string) error {
+	return checkTreeRules(d, copyWalkFs{Fs: d.user.Fs, root: src}, src, dst)
+}
+
+func checkTreeRules(d *data, fs afero.Fs, src, dst string) error {
 	if len(d.settings.Rules) == 0 && len(d.user.Rules) == 0 {
 		return nil
 	}
 
-	return afero.Walk(d.user.Fs, src, func(fPath string, _ os.FileInfo, err error) error {
+	return afero.Walk(fs, src, func(fPath string, _ os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
@@ -488,7 +475,13 @@ func patchAction(ctx context.Context, action, src, dst string, d *data, fileCach
 			return fberrors.ErrPermissionDenied
 		}
 
-		return fileutils.Copy(d.user.Fs, slashClean(src), slashClean(dst), d.settings.FileMode, d.settings.DirMode)
+		// A before-copy hook may change the tree after the initial check.
+		if d.server.EnableExec {
+			if err := checkCopyDescendants(d, src, dst); err != nil {
+				return err
+			}
+		}
+		return fileutils.Copy(d.user.Fs, src, dst, d.settings.FileMode, d.settings.DirMode)
 	case "rename":
 		if !d.user.Perm.Rename {
 			return fberrors.ErrPermissionDenied
@@ -512,7 +505,9 @@ func patchAction(ctx context.Context, action, src, dst string, d *data, fileCach
 		}
 
 		return mutateRevokingShares(d, file.Path, func() error {
-			return fileutils.MoveFile(d.user.Fs, file.Path, slashClean(dst), d.settings.FileMode, d.settings.DirMode)
+			return fileutils.MoveFile(d.user.Fs, file.Path, dst, d.settings.FileMode, d.settings.DirMode, func() error {
+				return checkCopyDescendants(d, file.Path, dst)
+			})
 		})
 	default:
 		return fmt.Errorf("unsupported action %s: %w", action, fberrors.ErrInvalidRequestParams)

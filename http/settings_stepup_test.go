@@ -29,6 +29,10 @@ func TestSettingsProvisioningRequiresKeyProof(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, st.Users.Update(admin))
 	enrollTestKey(t, st, admin)
+	require.NoError(t, st.SecurityKeys.Change(admin.ID, admin.SessionVersion+1, func(_ *users.User, state *users.SecurityState) error {
+		state.AllowPasswordLogin = true
+		return nil
+	}))
 
 	handler, err := NewHandler(nil, nil, nil, st, &settings.Server{Root: t.TempDir()}, fstest.MapFS{})
 	require.NoError(t, err)

@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"github.com/go-webauthn/webauthn/webauthn"
+	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/require"
 
+	"github.com/filebrowser/filebrowser/v2/audit"
 	"github.com/filebrowser/filebrowser/v2/auth"
 	"github.com/filebrowser/filebrowser/v2/settings"
 	"github.com/filebrowser/filebrowser/v2/storage"
@@ -145,21 +147,22 @@ func TestWebAuthnLoginMethod(t *testing.T) {
 
 func TestWebAuthnLoginBudgets(t *testing.T) {
 	cache := newKeyChallengeCache()
+	passwords := passwordLoginBudget{attempts: newLoginAttempts()}
 	now := time.Now()
 	cache.now = func() time.Time { return now }
 	for i := range 20 {
 		peer := fmt.Sprintf("192.0.2.%d:123", i)
 		require.True(t, cache.allowLookup(peer, " Alice "))
-		require.True(t, cache.allowLogin(peer, " Alice "))
+		require.Zero(t, passwords.take(peer, " Alice ", now))
 	}
 	require.False(t, cache.allowLookup("192.0.2.20:123", "alice"))
-	require.False(t, cache.allowLogin("192.0.2.20:123", "ALICE"))
-	for i := range keyChallengeLimit - 1 {
+	require.Positive(t, passwords.take("192.0.2.20:123", "ALICE", now))
+	for i := range attemptTableSize - 1 {
 		require.True(t, cache.allowLookup(fmt.Sprintf("peer-%d", i/10), fmt.Sprintf("user-%d", i)))
 	}
-	require.Len(t, cache.lookupAttempts.names, keyChallengeLimit)
+	require.Len(t, cache.lookupAttempts.names, attemptTableSize)
 	require.True(t, cache.allowLookup("another-peer", "another-user"))
-	require.Len(t, cache.lookupAttempts.names, keyChallengeLimit)
+	require.Len(t, cache.lookupAttempts.names, attemptTableSize)
 
 	challenge := keyChallenge{purpose: "login", actorID: 1, peer: "peer"}
 	first, err := cache.put(challenge, time.Minute)
@@ -185,32 +188,33 @@ func TestWebAuthnLoginBudgets(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, cache.entries, 1)
 	require.True(t, cache.allowLookup("192.0.2.20:123", "alice"))
-	require.True(t, cache.allowLogin("192.0.2.20:123", "alice"))
+	require.Zero(t, passwords.take("192.0.2.20:123", "alice", now))
 }
 
 func TestWebAuthnPeerRateLimitOverflow(t *testing.T) {
 	cache := newKeyChallengeCache()
+	passwords := passwordLoginBudget{attempts: newLoginAttempts()}
 	now := time.Now()
 	cache.now = func() time.Time { return now }
 	for _, tt := range []struct {
 		name  string
-		rate  *keyPeerAttempts
+		rate  *peerAttempts
 		allow func(string) bool
 		limit int
 	}{
 		{"lookup", &cache.lookupAttempts.peers, func(peer string) bool { return cache.allowLookup(peer, "") }, 10},
-		{"password", &cache.loginAttempts.peers, func(peer string) bool { return cache.allowLogin(peer, "") }, 10},
+		{"password", &passwords.attempts.peers, func(peer string) bool { return passwords.take(peer, "", now) == 0 }, 10},
 		{"ceremony", &cache.attempts, cache.allowAnonymous, 60},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			for i := range keyChallengeLimit {
+			for i := range attemptTableSize {
 				require.True(t, tt.allow(fmt.Sprintf("peer-%d", i)))
 			}
 			for range tt.limit / 5 {
 				require.True(t, tt.allow("new-peer"))
 			}
 			require.False(t, tt.allow("new-peer"))
-			require.Len(t, tt.rate.entries, keyChallengeLimit)
+			require.Len(t, tt.rate.entries, attemptTableSize)
 			for range tt.limit - 1 {
 				require.True(t, tt.allow("peer-0"))
 			}
@@ -224,7 +228,9 @@ func TestWebAuthnPeerRateLimitOverflow(t *testing.T) {
 
 func TestWebAuthnWhitespaceUsernameBudget(t *testing.T) {
 	cache := newKeyChallengeCache()
-	for _, allow := range []func(string, string) bool{cache.allowLookup, cache.allowLogin} {
+	passwords := passwordLoginBudget{attempts: newLoginAttempts()}
+	allowPassword := func(peer, name string) bool { return passwords.take(peer, name, time.Now()) == 0 }
+	for _, allow := range []func(string, string) bool{cache.allowLookup, allowPassword} {
 		for i := range 20 {
 			require.True(t, allow(fmt.Sprintf("peer-%d", i), " \t"))
 		}
@@ -252,27 +258,53 @@ func TestWebAuthnSetFallbackPassword(t *testing.T) {
 
 	a := &securityKeyAuth{origin: "http://localhost:8000", cache: newKeyChallengeCache()}
 	server := &settings.Server{Root: t.TempDir()}
+	auditRecorder := audit.NewRecorder(st.Audit)
+	t.Cleanup(auditRecorder.Close)
 	call := func(fn handleFunc, token, body string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodPost, "/", bytes.NewBufferString(body))
 		r.Header.Set("X-Auth", token)
 		r.Header.Set("Content-Type", "application/json")
-		handle(fn, "", st, server).ServeHTTP(w, r)
+		handle(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
+			d.keyAuth = a
+			return fn(w, r, d)
+		}, "", st, server, auditRecorder).ServeHTTP(w, r)
 		return w
 	}
 	login := func(username, password string) *httptest.ResponseRecorder {
 		return call(loginHandler(time.Hour), "", `{"username":"`+username+`","password":"`+password+`"}`)
 	}
-	signedIn := login(actor.Username, "initial-fallback")
-	require.Equal(t, http.StatusOK, signedIn.Code)
-	targetLogin := login(target.Username, "initial-fallback")
-	require.Equal(t, http.StatusOK, targetLogin.Code)
+	unknown := login("missing", "initial-fallback")
+	require.Equal(t, http.StatusForbidden, unknown.Code)
+	require.Empty(t, unknown.Result().Cookies())
+	plain := &users.User{Username: "password-only", Password: actor.Password}
+	require.NoError(t, st.Users.Save(plain))
+	for _, response := range []*httptest.ResponseRecorder{
+		login(target.Username, "initial-fallback"),
+		login(target.Username, "wrong-password"),
+		login(plain.Username, "wrong-password"),
+	} {
+		require.Equal(t, unknown.Code, response.Code)
+		require.Equal(t, unknown.Body.String(), response.Body.String())
+		require.Equal(t, unknown.Result().Header, response.Result().Header)
+	}
+	issueToken := func(id uint) string {
+		user, err := st.Users.Get("", false, id)
+		require.NoError(t, err)
+		require.True(t, user.RequireSecurityKey)
+		w := httptest.NewRecorder()
+		status, err := printToken(w, &data{store: st, settings: set}, user, time.Hour, "")
+		require.NoError(t, err)
+		require.Zero(t, status)
+		return w.Body.String()
+	}
+	signedIn, targetLogin := issueToken(actor.ID), issueToken(target.ID)
 	var sessionID string
 	protected := withUser(func(_ http.ResponseWriter, _ *http.Request, d *data) (int, error) {
 		sessionID = d.sessionID
 		return http.StatusNoContent, nil
 	})
-	require.Equal(t, http.StatusNoContent, call(protected, signedIn.Body.String(), "").Code)
+	require.Equal(t, http.StatusNoContent, call(protected, signedIn, "").Code)
 	actorState, err := st.SecurityKeys.Get(actor.ID)
 	require.NoError(t, err)
 	change := a.guard(withUser(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
@@ -280,7 +312,7 @@ func TestWebAuthnSetFallbackPassword(t *testing.T) {
 		return a.setFallbackPassword(w, r, d)
 	}), false)
 	submit := func(proof, password string) *httptest.ResponseRecorder {
-		return call(change, signedIn.Body.String(), `{"proof":"`+proof+`","newPassword":"`+password+`"}`)
+		return call(change, signedIn, `{"proof":"`+proof+`","newPassword":"`+password+`"}`)
 	}
 	mint := func(action string, epoch uint64) string {
 		proof, err := a.cache.put(keyChallenge{
@@ -299,15 +331,42 @@ func TestWebAuthnSetFallbackPassword(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, result.Code)
 	require.Equal(t, "no-store", result.Header().Get("Cache-Control"))
 	require.Equal(t, http.StatusForbidden, submit(proof, "another-fallback").Code)
-	require.Equal(t, http.StatusUnauthorized, call(protected, targetLogin.Body.String(), "").Code)
+	require.Equal(t, http.StatusUnauthorized, call(protected, targetLogin, "").Code)
 	require.Equal(t, http.StatusForbidden, login(target.Username, "initial-fallback").Code)
-	require.Equal(t, http.StatusOK, login(target.Username, "next-fallback").Code)
+	require.Equal(t, http.StatusForbidden, login(target.Username, "next-fallback").Code)
 	state, err := st.SecurityKeys.Get(target.ID)
 	require.NoError(t, err)
 	require.True(t, state.PasswordFallback)
 	require.Empty(t, state.RetiredHash)
 	require.Len(t, state.Keys, 1)
 	require.EqualValues(t, 2, state.Epoch)
+
+	updatePolicy := func(token, proof string, id uint, requireKey bool) int {
+		body := fmt.Sprintf(`{"what":"user","which":["requireSecurityKey"],"data":{"id":%d,"requireSecurityKey":%t},"proof":%q,"current_password":"next-fallback"}`,
+			id, requireKey, proof)
+		return call(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
+			r.Method = http.MethodPut
+			r = mux.SetURLVars(r, map[string]string{"id": fmt.Sprint(id)})
+			return userPutHandler(w, r, d)
+		}, token, body).Code
+	}
+	targetLogin = issueToken(target.ID)
+	require.Equal(t, http.StatusForbidden, updatePolicy(targetLogin, "", target.ID, false))
+	require.Equal(t, http.StatusForbidden, updatePolicy(targetLogin, "", actor.ID, false))
+	require.Equal(t, http.StatusForbidden, updatePolicy(signedIn, "", target.ID, false))
+	require.Equal(t, http.StatusForbidden, updatePolicy(signedIn, mint("update-user", 2), target.ID, false))
+	require.Equal(t, http.StatusOK, updatePolicy(signedIn, mint("update-key-requirement", 2), target.ID, false))
+	require.Equal(t, http.StatusUnauthorized, call(protected, targetLogin, "").Code)
+	require.Equal(t, http.StatusOK, login(target.Username, "next-fallback").Code)
+	require.Equal(t, http.StatusForbidden, login(target.Username, "initial-fallback").Code)
+	auditRecorder.Close()
+	page, err := st.Audit.List(audit.Filter{Action: audit.ActionUserUpdate})
+	require.NoError(t, err)
+	require.Len(t, page.Entries, 1)
+	require.True(t, page.Entries[0].Success)
+	require.Equal(t, actor.ID, page.Entries[0].UserID)
+	require.Equal(t, target.Username, page.Entries[0].Path)
+	require.Equal(t, "allow-password-login", page.Entries[0].Destination)
 }
 
 func enrollTestKey(t *testing.T, st *storage.Storage, user *users.User) {

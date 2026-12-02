@@ -43,7 +43,8 @@
       "copy": "Copy",
       "delete": "Delete",
       "login": "Login",
-      "logout": "Logout"
+      "logout": "Logout",
+      "user-update": "User updated"
     }
   },
   "securityKeys": {
@@ -57,9 +58,13 @@
     "waiting": "Waiting for confirmation…",
     "loading": "Loading security keys…",
     "empty": "No security keys are registered.",
-    "active": "This account uses a security key first when signing in.",
+    "keyRequired": "A security key is required to sign in. Password sign-in is disabled.",
+    "passwordAllowed": "This account can sign in with a security key or a password.",
+    "allowPassword": "Allow password sign-in",
+    "requireKey": "Require security key",
+    "policyHint": "Verify your security key to change how this account can sign in.",
     "backup": "Add a backup key in case you lose your primary key.",
-    "replacesPassword": "Your current password stays valid as a fallback. Use a strong, unique password.",
+    "replacesPassword": "Registering your first security key disables password sign-in and signs you out. You can register a backup key after signing in again.",
     "label": "Key name",
     "add": "Register a security key",
     "remove": "Remove key",
@@ -69,17 +74,17 @@
     "confirmRemove": "Verify your sign-in method to remove this key.",
     "confirmReset": "Set new password and remove keys",
     "signIn": "Sign in with a security key",
-    "unsupportedLogin": "This browser does not support security keys. Use your password or switch to a supported browser.",
+    "unsupportedLogin": "This browser does not support security keys. If your account requires a key, switch to a supported browser.",
     "retry": "Try again",
     "startFailed": "Could not start security-key sign-in. Try again.",
     "fallbackPassword": "Fallback password",
     "setFallbackPassword": "Set fallback password",
     "changeFallbackPassword": "Change fallback password",
-    "fallbackPasswordHint": "Keep a strong password as a fallback in case you lose your key.",
+    "fallbackPasswordHint": "Setting a password does not enable password sign-in. Use a strong, unique password.",
     "fallbackActive": "A fallback password is set.",
     "fallbackMissing": "No fallback password is set for this account.",
     "confirmFallback": "Verify your security key to set the fallback password.",
-    "confirmRemoveAll": "Verify your sign-in method to remove all keys. The fallback password stays valid.",
+    "confirmRemoveAll": "Verify your sign-in method to remove all keys and enable password sign-in with the stored password.",
     "removeAll": "Remove all keys"
   },
   "buttons": {

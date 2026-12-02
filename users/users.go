@@ -25,6 +25,7 @@ type User struct {
 	Scope                 string        `json:"scope"`
 	Locale                string        `json:"locale"`
 	LockPassword          bool          `json:"lockPassword"`
+	RequireSecurityKey    bool          `json:"requireSecurityKey"`
 	ViewMode              ViewMode      `json:"viewMode"`
 	SingleClick           bool          `json:"singleClick"`
 	RedirectAfterCopyMove bool          `json:"redirectAfterCopyMove"`

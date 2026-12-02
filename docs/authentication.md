@@ -28,7 +28,7 @@ Where `https://recaptcha.net` is any provider you want.
 
 <a id="passwordless-security-keys-webauthn"></a>
 
-### Security-key-first login with password fallback
+### Anmeldung mit Sicherheitsschlüsseln (WebAuthn)
 
 With JSON authentication, users can sign in with a FIDO2 key, such as a
 compatible YubiKey. Configure the public browser origin, not the
@@ -55,48 +55,66 @@ turn WebAuthn off, remove the startup setting and clear the stored origin
 with `filebrowser config set --webauthn.origin=` while stopped.
 
 Bestätige unter **Einstellungen → Profil → Sicherheitsschlüssel** dein aktuelles
-Passwort und registriere einen Schlüssel. Das Passwort bleibt als Fallback
-gültig; bestehende Sitzungen werden ungültig. Dort kannst du auch einen
-Ersatzschlüssel registrieren.
+Passwort und registriere einen Schlüssel. Mit dem ersten Schlüssel wird
+`requireSecurityKey` automatisch aktiviert; bestehende Sitzungen werden
+ungültig. Nach dem Upgrade gilt die Schlüsselpflicht bei neuen Anmeldungen
+auch für bereits registrierte Konten. Das bestehende Passwort bleibt
+gespeichert, wird aber bei der Anmeldung abgelehnt. Melde dich mit deinem
+Schlüssel an und registriere nach Möglichkeit einen Ersatzschlüssel.
 
 Gib bei der Anmeldung deinen Benutzernamen ein. **Mit Sicherheitsschlüssel
 anmelden** startet WebAuthn direkt und der Browser kann eine Bestätigung
 (z. B. eine PIN) verlangen. **Passwort verwenden** öffnet die Passwortmaske
 direkt oder nach einem abgebrochenen oder fehlgeschlagenen Schlüsselversuch.
-So bleiben bereits registrierte Schlüssel nutzbar und Passwortnutzer können
-den Browserdialog überspringen. Auf Browsern ohne WebAuthn-Unterstützung
-erscheint direkt die Passwortmaske. Ist CAPTCHA aktiviert, muss es vor jedem
-Anmeldeversuch gelöst werden.
+Die Passwortmaske bleibt für alle sichtbar. Ist `requireSecurityKey` aktiv,
+antwortet die Passwortanmeldung wie bei falschen Zugangsdaten, auch wenn
+das Passwort stimmt. Ein solches Konto benötigt einen WebAuthn-fähigen Browser.
+Ist CAPTCHA aktiviert, muss es vor jedem Anmeldeversuch gelöst werden.
 
-An enrolled account accepts either credential for sign-in. Use a strong,
-unique fallback password; choose a long random one if you do not plan to
-use it. A fallback login does not authorize sensitive operations on your
-account. Adding/removing keys, changing the fallback and deleting the account
-still require a fresh key confirmation. Enrolled administrators also confirm
-their key when saving global settings, including signup and provisioning defaults.
+Mit **Allow password sign-in** lässt sich die Passwortanmeldung nach einer
+frischen Schlüsselbestätigung wieder freigeben. **Require security key**
+schaltet sie wieder ab. Beide Aktionen behalten die registrierten Schlüssel
+und melden alle Sitzungen des betroffenen Kontos ab. Konten ohne verwendbares
+Passwort müssen zuerst über **Set fallback password** ein neues setzen; alte,
+bereits stillgelegte Passwörter werden nicht wiederhergestellt. Das Setzen
+allein gibt die Passwortanmeldung nicht frei.
 
-Accounts enrolled before password fallback was introduced remain key-only.
-Their old passwords are not restored. Sign in with a key and use
-**Settings → Profile → Security keys → Set fallback password** to set a new
-one, or have an administrator with their own registered key set one from the
-user editor. Changing the fallback keeps the keys and signs out all sessions
-for that account.
+Die authentifizierte API liefert `requireSecurityKey` in der Kontenansicht
+und der Schlüsselliste sowie als Vorschau bei der Registrierung. Für eine
+explizite Änderung sende `PUT /api/users/{id}` mit `what: "user"`,
+`which: ["requireSecurityKey"]`, der ID und dem gewünschten Booleschen Wert
+in `data` sowie einem frischen `proof` für `update-key-requirement` und die
+Ziel-ID.
 
-To switch back to a password, confirm a registered key and remove all keys.
-Only legacy accounts need to set a different password when removing the last
-key. An administrator can remove another user's keys after confirming their
-own login method; communicate any replacement password privately.
-If you are locked out, stop File Browser and run:
+**Wiederherstellung:** Ein Administrator kann im Benutzereditor mit einem
+eigenen registrierten Schlüssel die Passwortanmeldung für das betroffene
+Konto freigeben, ohne dessen Schlüssel zu löschen. Fehlt ein verwendbares
+Passwort, kann er dort zunächst ein neues setzen. Sind Schlüssel verloren
+oder gestohlen, kann ein Administrator auch **Reset security keys** wählen.
+Der Reset bestätigt die Anmeldemethode des Administrators, entfernt alle
+Schlüssel des Zielkontos und erlaubt dessen Passwortanmeldung wieder. Beide
+Freigabewege erzeugen einen `user-update`-Audit-Eintrag. Kommuniziere ein
+Ersatzpasswort über einen sicheren Kanal.
+
+Ohne Zugriff auf ein Administratorkonto stoppe File Browser und führe aus:
 
 ```sh
 filebrowser --database /path/to/filebrowser.db users recover-password USERNAME
 ```
 
-The command prompts without echoing the password, replaces it, and invalidates
-the account's keys and sessions. There are no email resets or recovery codes.
-Use a [database backup](deployment.md#consistent-backup)
-to preserve enrollments: a user export cannot restore them. Do not open the
-database with an older binary after enabling this feature.
+Der Befehl fragt das Passwort verdeckt ab, ersetzt es und widerruft Schlüssel
+und Sitzungen. Es gibt keine Wiederherstellungscodes oder Passwort-Resets per
+E-Mail. Nur ein [Datenbank-Backup](deployment.md#consistent-backup) kann
+registrierte Schlüssel wiederherstellen. Verwende keine ältere Programmversion
+mit dieser Datenbank, da sie die Schlüsselpflicht nicht durchsetzt.
+
+**Restrisiken:** Nach der Freigabe genügt ein bekanntes Passwort für den
+Dateizugriff. Sensible Konto- und Einstellungsänderungen erfordern bei
+weiterhin registrierten Schlüsseln eine frische Schlüsselbestätigung.
+Ein kompromittiertes Administratorkonto kann den Wiederherstellungsweg
+missbrauchen. Beim Start einer WebAuthn-Anmeldung können nicht auffindbare
+Schlüssel über `allowCredentials` weiterhin offenlegen, ob Schlüssel für
+einen Benutzernamen registriert sind.
 
 ## Proxy Header
 

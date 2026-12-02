@@ -8,7 +8,15 @@
       <p v-if="loading" role="status">{{ t("securityKeys.loading") }}</p>
       <template v-else-if="loaded">
         <p v-if="keys.length === 0">{{ t("securityKeys.empty") }}</p>
-        <p v-else>{{ t("securityKeys.active") }}</p>
+        <p v-else>
+          {{
+            t(
+              requireSecurityKey
+                ? "securityKeys.keyRequired"
+                : "securityKeys.passwordAllowed"
+            )
+          }}
+        </p>
         <p v-if="keys.length">
           {{
             t(
@@ -119,6 +127,24 @@
           </button>
         </form>
 
+        <template v-if="canSetFallback && passwordFallback">
+          <p>{{ t("securityKeys.policyHint") }}</p>
+          <button
+            class="button button--flat"
+            type="button"
+            :disabled="pending"
+            @click="toggleKeyRequirement"
+          >
+            {{
+              t(
+                requireSecurityKey
+                  ? "securityKeys.allowPassword"
+                  : "securityKeys.requireKey"
+              )
+            }}
+          </button>
+        </template>
+
         <button
           v-if="keys.length && (!isSelf || !lockPassword) && !selection"
           class="button button--flat button--red"
@@ -210,6 +236,7 @@ import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import * as api from "@/api/securityKeys";
 import type { SecurityKey } from "@/api/securityKeys";
+import { update as updateUser } from "@/api/users";
 import { useAuthStore } from "@/stores/auth";
 import { logout } from "@/utils/auth";
 import {
@@ -231,6 +258,7 @@ const canConfirm = computed(
 );
 const keys = ref<SecurityKey[]>([]);
 const passwordFallback = ref(false);
+const requireSecurityKey = ref(false);
 const canSetFallback = computed(
   () =>
     keys.value.length > 0 &&
@@ -263,6 +291,7 @@ async function refresh() {
   const status = await api.list(props.userId);
   keys.value = status.keys;
   passwordFallback.value = status.passwordFallback;
+  requireSecurityKey.value = status.requireSecurityKey;
   emit("active", keys.value.length > 0);
   loaded.value = true;
 }
@@ -354,6 +383,25 @@ async function saveFallback() {
     showError(err);
   } finally {
     fallbackPassword.value = fallbackConfirm.value = "";
+    pending.value = false;
+  }
+}
+async function toggleKeyRequirement() {
+  pending.value = true;
+  error.value = "";
+  try {
+    const proof = await api.verify("update-key-requirement", props.userId);
+    await updateUser(
+      { id: props.userId, requireSecurityKey: !requireSecurityKey.value },
+      ["requireSecurityKey"],
+      null,
+      proof
+    );
+    if (props.isSelf) await logout();
+    else await refresh();
+  } catch (err) {
+    showError(err);
+  } finally {
     pending.value = false;
   }
 }
