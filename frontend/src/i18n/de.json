@@ -51,7 +51,6 @@
     "title": "Sicherheitsschlüssel",
     "signIn": "Mit Sicherheitsschlüssel anmelden",
     "signInFailed": "Anmeldung mit Sicherheitsschlüssel fehlgeschlagen. Versuche es erneut.",
-    "enterUsername": "Gib deinen Benutzernamen ein, um einen Sicherheitsschlüssel zu verwenden.",
     "unsupported": "Sicherheitsschlüssel benötigen einen unterstützten Browser und eine sichere Verbindung.",
     "canceled": "Die Schlüsselbestätigung wurde abgebrochen oder ist abgelaufen. Versuche es erneut.",
     "failed": "Die Sicherheitsschlüssel konnten nicht geändert werden. Prüfe deine Eingaben und versuche es erneut.",
