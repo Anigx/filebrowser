@@ -173,7 +173,7 @@ type signupBody struct {
 }
 
 var signupHandler = func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
-	if !d.settings.Signup {
+	if !d.settings.Signup || !d.settings.CreateUserDir {
 		return http.StatusMethodNotAllowed, nil
 	}
 
@@ -216,6 +216,7 @@ var signupHandler = func(w http.ResponseWriter, r *http.Request, d *data) (int, 
 
 	user.Password = pwd
 
+	// Ignore Defaults.Scope: signup always derives a home from the username.
 	derivedScope, err := d.settings.CreateUserHome(user, d.server.Root, false)
 	if err != nil {
 		return http.StatusInternalServerError, err

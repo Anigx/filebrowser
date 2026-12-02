@@ -37,7 +37,7 @@ func handleWithStaticData(w http.ResponseWriter, _ *http.Request, d *data, fSys 
 		"BaseURL":               d.server.BaseURL,
 		"Version":               version.Version,
 		"StaticURL":             path.Join(d.server.BaseURL, "/static"),
-		"Signup":                d.settings.Signup,
+		"Signup":                d.settings.Signup && d.settings.CreateUserDir,
 		"NoAuth":                d.settings.AuthMethod == auth.MethodNoAuth,
 		"AuthMethod":            d.settings.AuthMethod,
 		"WebAuthn":              d.settings.AuthMethod == auth.MethodJSONAuth && d.settings.WebAuthnOrigin != "",

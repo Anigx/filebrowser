@@ -518,7 +518,7 @@ def run():
                         thread = Thread(target=captcha.serve_forever)
                         thread.start()
                         try:
-                            cli("config", "set", "--signup", "--auth.method=json",
+                            cli("config", "set", "--signup", "--createUserDir", "--auth.method=json",
                                 "--recaptcha.key=fixture", "--recaptcha.secret=fixture",
                                 f"--recaptcha.host=http://127.0.0.1:{captcha.server_port}")
                             process = start()
