@@ -1,105 +1,124 @@
-# Sicherheitsschlüssel-zuerst-Login mit Passwort-Fallback
+# Security-key-first login with password fallback
 
-Verbindlicher Plan für die Umsetzung; die Empfehlungen 8.1–8.4 wurden
-freigegeben. Abschnitt 1 beschreibt den ursprünglichen Planungsauftrag.
+Binding implementation plan; recommendations 8.1–8.4 were approved.
+Section 1 describes the original planning brief.
 
 ## Steps
-- [x] 1. Kontomodell und Persistenz auf „Schlüssel zuerst, Passwort bleibt gültig“ umstellen (HasSecurityKeys, PasswordFallback, KeyOnly nur noch für Altbestand)
-- [x] 2. Authentifizierungs- und Schritt-Up-Pfade an das neue Modell anpassen (loginStart, assertion, fresh, verifyStart, registerStart, letzter Schlüssel)
-- [x] 3. Endpunkt zum Setzen/Ändern des Fallback-Passworts mit Schlüssel-Proof ergänzen
-- [x] 4. Leichten Login-Methoden-Endpunkt mit eigenem Rate-Limit ergänzen
-- [x] 5. Frontend-API, Login-Zustandsautomat und zweistufige Login-Ansicht inkl. i18n umsetzen
-- [x] 6. Einstellungen/Admin/CLI an Fallback-Modell anpassen (SecurityKeys.vue, Profile.vue, User.vue)
-- [x] 7. Doku, Spec-Ablösung, E2E und Release-Gate aktualisieren
+- [x] 1. Change the account model and persistence to "key first, password remains valid" (HasSecurityKeys, PasswordFallback, KeyOnly only for legacy accounts)
+- [x] 2. Adapt the authentication and step-up paths to the new model (loginStart, assertion, fresh, verifyStart, registerStart, last key)
+- [x] 3. Add an endpoint for setting/changing the fallback password with a key proof
+- [x] 4. Add a lightweight login-method endpoint with its own rate limit
+- [x] 5. Implement the frontend API, login state machine and two-step login view including i18n
+- [x] 6. Adapt settings/admin/CLI to the fallback model (SecurityKeys.vue, Profile.vue, User.vue)
+- [x] 7. Update docs, spec supersession, E2E and the release gate
 
-## 1. Auftrag, Umfang und getroffene Entscheidungen
+## 1. Brief, scope and decisions made
 
-Ziel ist ein umsetzungsreifer Plan für einen zweistufigen Login: Zuerst wird nur der Benutzername eingegeben. Das Backend prüft, ob für dieses Konto ein Sicherheitsschlüssel hinterlegt ist. Ist das der Fall, startet direkt der WebAuthn-Flow; die Passworteingabe ist dann nicht sichtbar. Ist das nicht der Fall, erscheint die Passworteingabe. Es wird in diesem Auftrag **kein Code geschrieben und keine Datei im Repository geändert**.
+The goal is an implementation-ready plan for a two-step login: first, only the
+username is entered. The backend checks whether a security key is registered
+for this account. If it is, the WebAuthn flow starts directly; the password
+input is then not visible. If it is not, the password input appears. No code
+is written and no file in the repository is changed as part of this brief.
 
-### Entscheidung 1 (getroffen): Passwort-Fallback bleibt erreichbar, aber versteckt
+### Decision 1 (made): password fallback stays reachable but hidden
 
-Bei hinterlegtem Sicherheitsschlüssel bleibt ein Passwort-Fallback erreichbar. Auf der Schlüssel-Stufe erscheint dafür ein sekundärer Link **„Passwort verwenden“**. Die Passworteingabe ist nicht Teil der Standardansicht, sondern wird erst durch diesen Link geöffnet.
+When a security key is registered, a password fallback remains reachable. On
+the key step, a secondary link **"Use password"** appears for this purpose.
+The password input is not part of the default view but is opened only through
+this link.
 
-**Wichtige Konsequenz:** Das ist heute keine reine UI-Änderung. Im aktuellen Code macht die Registrierung eines Sicherheitsschlüssels das Passwort technisch ungültig:
+**Important consequence:** Today this is not a pure UI change. In the current
+code, registering a security key makes the password technically invalid:
 
-- <code>storage/bolt/user_security.go</code> ersetzt beim ersten Schlüssel das Passwort durch einen Hash eines zufälligen Wegwerfpassworts und legt den alten Hash als <code>RetiredHash</code> ab.
-- <code>auth/json.go</code> lehnt jede Passwortanmeldung für <code>KeyOnly</code>-Konten ab, selbst mit dem früheren richtigen Passwort.
-- <code>http/users.go</code>, <code>cmd/users_update.go</code> und die UI verhindern Passwortänderungen für solche Konten.
-- Die Doku sagt ausdrücklich: „The old password stops working.“
+- <code>storage/bolt/user_security.go</code> replaces the password with a hash of a random throwaway password when the first key is registered and stores the old hash as <code>RetiredHash</code>.
+- <code>auth/json.go</code> rejects every password sign-in for <code>KeyOnly</code> accounts, even with the previously correct password.
+- <code>http/users.go</code>, <code>cmd/users_update.go</code> and the UI prevent password changes for such accounts.
+- The docs state explicitly: "The old password stops working."
 
-Ein funktionierender Fallback erfordert deshalb eine bewusste Änderung des Kontomodells: **Schlüssel zuerst, Passwort bleibt als Fallback gültig.** Das ist eine Sicherheitsentscheidung, keine Kosmetik. Sie wird in diesem Plan umgesetzt und dokumentiert; die frühere Aussage „kein Passwort-Fallback“ aus der Spec vom 2026-11-26 wird abgelöst.
+A working fallback therefore requires a deliberate change to the account
+model: **key first, password remains valid as a fallback.** This is a security
+decision, not cosmetics. It is implemented and documented in this plan; the
+earlier statement "no password fallback" from the 2026-11-26 spec is
+superseded.
 
-### Entscheidung 2 (getroffen): Passkeys mit Autofill jetzt nicht
+### Decision 2 (made): no passkeys with autofill for now
 
-Discoverable Credentials/Passkeys mit Conditional UI (Login ohne Benutzername) werden **jetzt nicht umgesetzt**. Sie bleiben eine spätere Option und werden in Abschnitt 7.2 nur eingeordnet. Der aktuelle Ansatz bleibt benutzernamebasiert mit nicht-discoverable Credentials (<code>residentKey: discouraged</code>).
+Discoverable credentials/passkeys with Conditional UI (login without a
+username) are **not implemented now**. They remain a later option and are
+only classified in section 7.2. The current approach remains username-based
+with non-discoverable credentials (<code>residentKey: discouraged</code>).
 
-## 2. Ist-Zustand
+## 2. Current state
 
-### 2.1 Login heute im Frontend
+### 2.1 Login in the frontend today
 
-<code>frontend/src/views/Login.vue</code> rendert heute **eine** Formularansicht:
+<code>frontend/src/views/Login.vue</code> currently renders **one** form view:
 
-- Benutzername (<code>autocomplete="username"</code>)
-- Passwort (<code>autocomplete="current-password"</code>, im Signup-Modus <code>new-password</code>)
-- im Signup-Modus zusätzlich Passwortwiederholung
-- optional reCAPTCHA
-- Submit „Login“ bzw. „Signup“
-- separate Schaltfläche „Mit Sicherheitsschlüssel anmelden“, wenn <code>securityKeysEnabled</code> und nicht im Signup-Modus
-- bei fehlender WebAuthn-Unterstützung ein Hinweis, die Schaltfläche ist deaktiviert
+- Username (<code>autocomplete="username"</code>)
+- Password (<code>autocomplete="current-password"</code>, in signup mode <code>new-password</code>)
+- In signup mode, additionally a password confirmation
+- Optional reCAPTCHA
+- Submit "Login" or "Signup"
+- Separate button "Sign in with security key" when <code>securityKeysEnabled</code> and not in signup mode
+- If WebAuthn is unsupported, a notice that the button is disabled
 
-Der entscheidende Ist-Zustand: **Das Passwortfeld bleibt auch für Konten mit Sicherheitsschlüssel sichtbar.** Ein solcher Nutzer sieht also Passwort und Schlüssel-Schaltfläche gleichzeitig. Die Schaltfläche fragt zusätzlich den Benutzernamen ab, obwohl er schon im Feld steht.
+The decisive current state: **The password field remains visible even for
+accounts with a security key.** Such a user therefore sees the password and
+the key button at the same time. The button additionally asks for the
+username, although it is already in the field.
 
-### 2.2 API-Endpunkte und Sequenz heute
+### 2.2 API endpoints and sequence today
 
-Passwort-Login:
+Password login:
 
-1. <code>POST /api/login</code> mit <code>{username, password, recaptcha}</code>.
-2. <code>http/auth.go:loginHandler</code> ruft den konfigurierten <code>Auther</code> auf.
-3. <code>auth.JSONAuth.Auth</code> prüft reCAPTCHA, lädt den Benutzer, verwendet bei unbekanntem oder <code>KeyOnly</code>-Konto einen Dummy-Hash, vergleicht bcrypt und lehnt <code>KeyOnly</code> anschließend explizit ab.
-4. Bei Erfolg erzeugt <code>printToken</code> ein JWT plus JTI-Session; das Frontend speichert es über <code>parseToken</code>.
+1. <code>POST /api/login</code> with <code>{username, password, recaptcha}</code>.
+2. <code>http/auth.go:loginHandler</code> calls the configured <code>Auther</code>.
+3. <code>auth.JSONAuth.Auth</code> checks reCAPTCHA, loads the user, uses a dummy hash for an unknown or <code>KeyOnly</code> account, compares bcrypt and then explicitly rejects <code>KeyOnly</code>.
+4. On success, <code>printToken</code> creates a JWT plus a JTI session; the frontend stores it via <code>parseToken</code>.
 
-Sicherheitsschlüssel-Login:
+Security-key login:
 
-1. <code>POST /api/webauthn/login/start</code> mit <code>{username, recaptcha}</code>.
-2. <code>securityKeyAuth.guard</code> prüft: WebAuthn konfiguriert, Auth-Methode JSON, <code>Origin</code> (falls vorhanden) gegen die konfigurierte Origin, anonymes Rate-Limit (60/Minute pro Peer-IP), setzt <code>Cache-Control: no-store</code>.
-3. <code>decodeKeyRequest</code> verlangt exakt <code>application/json</code>, maximal 64 KiB, keine unbekannten Felder, Benutzername 1–256 Bytes.
-4. reCAPTCHA wird geprüft.
-5. <code>Users.Get</code> lädt das Konto; heute muss <code>account.KeyOnly</code> wahr sein.
-6. <code>SecurityKeys.Get</code> lädt den privaten Zustand; Epoch muss zum Konto passen, mindestens ein Schlüssel muss existieren.
-7. <code>BeginLogin</code> mit <code>WithUserVerification(Required)</code> erzeugt Optionen und Sessiondaten. Die Challenge wird mit Zweck <code>login</code>, Konto-ID und Epoch für 2 Minuten im <code>keyChallengeCache</code> abgelegt; Antwort <code>{id, publicKey}</code>.
-8. Browser: <code>navigator.credentials.get</code> mit den gelieferten <code>allowCredentials</code>.
-9. <code>POST /api/webauthn/login/finish</code> mit <code>{id, credential}</code>. Der Cache-Eintrag wird einmalig entnommen; <code>assertion</code> lädt Konto und Zustand erneut, prüft <code>KeyOnly</code>, Epoch, Origin, Signatur, User Verification, Clone-Warning und aktualisiert den Signaturzähler. Danach <code>printToken</code>.
+1. <code>POST /api/webauthn/login/start</code> with <code>{username, recaptcha}</code>.
+2. <code>securityKeyAuth.guard</code> checks: WebAuthn configured, auth method JSON, <code>Origin</code> (if present) against the configured origin, anonymous rate limit (60/minute per peer IP), sets <code>Cache-Control: no-store</code>.
+3. <code>decodeKeyRequest</code> requires exactly <code>application/json</code>, at most 64 KiB, no unknown fields, username 1–256 bytes.
+4. reCAPTCHA is checked.
+5. <code>Users.Get</code> loads the account; today <code>account.KeyOnly</code> must be true.
+6. <code>SecurityKeys.Get</code> loads the private state; the epoch must match the account, at least one key must exist.
+7. <code>BeginLogin</code> with <code>WithUserVerification(Required)</code> creates options and session data. The challenge is stored in the <code>keyChallengeCache</code> with purpose <code>login</code>, account ID and epoch for 2 minutes; response <code>{id, publicKey}</code>.
+8. Browser: <code>navigator.credentials.get</code> with the supplied <code>allowCredentials</code>.
+9. <code>POST /api/webauthn/login/finish</code> with <code>{id, credential}</code>. The cache entry is removed once; <code>assertion</code> loads the account and state again, checks <code>KeyOnly</code>, epoch, origin, signature, user verification, clone warning and updates the signature counter. Then <code>printToken</code>.
 
-Die Challenge bleibt serverseitig an Konto-ID und Epoch gebunden; der Client kann den Benutzer im Finish nicht frei wählen.
+The challenge remains bound server-side to the account ID and epoch; the
+client cannot freely choose the user at finish.
 
-### 2.3 Was WebAuthn hier genau ist
+### 2.3 What WebAuthn is here exactly
 
-- FIDO2/WebAuthn mit **nicht-discoverable Credentials**; <code>residentKey: discouraged</code>. Der Login ist benutzernamebasiert; der Server schickt <code>allowCredentials</code>. Es gibt keine Passkey-/Conditional-UI-Unterstützung.
-- <code>AuthenticatorAttachment: cross-platform</code>, <code>UserVerification: required</code>, <code>Attestation: none</code>, Timeout 2 Minuten.
-- Bis zu 5 Schlüssel pro Konto; 32-Byte-Handle; Credential-ID, Public Key, Signaturzähler und Label liegen privat in Bolt, nicht im normalen User-JSON.
-- Challenge-Cache: 1024 Einträge, 2 Minuten TTL, einmalige Entnahme; Proofs 1 Minute.
-- Der Schlüssel ersetzt heute das Passwort vollständig; es gibt keine MFA-Kombination.
+- FIDO2/WebAuthn with **non-discoverable credentials**; <code>residentKey: discouraged</code>. Login is username-based; the server sends <code>allowCredentials</code>. There is no passkey/Conditional UI support.
+- <code>AuthenticatorAttachment: cross-platform</code>, <code>UserVerification: required</code>, <code>Attestation: none</code>, timeout 2 minutes.
+- Up to 5 keys per account; 32-byte handle; credential ID, public key, signature counter and label are stored privately in Bolt, not in the normal user JSON.
+- Challenge cache: 1024 entries, 2 minutes TTL, removed once; proofs 1 minute.
+- Today the key fully replaces the password; there is no MFA combination.
 
-### 2.4 Konfiguration
+### 2.4 Configuration
 
-WebAuthn ist nur verfügbar, wenn:
+WebAuthn is available only when:
 
-- <code>Settings.AuthMethod == "json"</code> und
-- <code>Settings.WebAuthnOrigin</code> gesetzt und normalisiert ist.
+- <code>Settings.AuthMethod == "json"</code> and
+- <code>Settings.WebAuthnOrigin</code> is set and normalized.
 
-Die Origin kommt über <code>--webauthn.origin</code>, <code>FB_WEBAUTHN_ORIGIN</code> oder <code>filebrowser config set --webauthn.origin=...</code>. Erlaubt sind exakte HTTPS-Origins ohne Pfad sowie <code>http://localhost</code> mit Port. Die RP-ID ist der Hostname. <code>http.NewHandlerWithSettings</code> baut <code>securityKeyAuth</code> nur dann; bei enrollten Konten und inkompatibler Konfiguration (nicht-JSON, Hostname-Wechsel, Deaktivierung) startet der Server fail-closed nicht. Das Frontend erhält im Bootstrap <code>WebAuthn: true</code> nur bei JSON-Auth plus gesetzter Origin.
+The origin comes from <code>--webauthn.origin</code>, <code>FB_WEBAUTHN_ORIGIN</code> or <code>filebrowser config set --webauthn.origin=...</code>. Allowed are exact HTTPS origins without a path as well as <code>http://localhost</code> with a port. The RP ID is the hostname. <code>http.NewHandlerWithSettings</code> builds <code>securityKeyAuth</code> only then; with enrolled accounts and an incompatible configuration (non-JSON, hostname change, disabling), the server refuses to start (fail-closed). The frontend receives <code>WebAuthn: true</code> in the bootstrap only with JSON auth plus a configured origin.
 
-### 2.5 Kontomodell und Recovery heute
+### 2.5 Account model and recovery today
 
-- Erstregistrierung: Passwort wird durch Zufallswert ersetzt, <code>RetiredHash</code> gespeichert, Epoch erhöht, alle Sessions invalidiert.
-- <code>KeyOnly = true</code> bei mindestens einem Schlüssel; <code>JSONAuth</code> verweigert Passwort.
-- Letzten Schlüssel entfernen: nur mit neuem Passwort, das nicht dem alten entsprechen darf.
-- Self-Service „Zur Passwortanmeldung wechseln“: Schlüssel bestätigen, neues Passwort setzen, alle Schlüssel entfernen.
-- Admin: kann Schlüssel anderer Nutzer nach eigener frischer Bestätigung verwalten; beim letzten Schlüssel muss ein neues Passwort gesetzt werden.
-- Offline: <code>filebrowser users recover-password &lt;id|username&gt;</code> entfernt alle Schlüssel und setzt ein neues Passwort (TTY, ohne Echo).
-- Verlorener Schlüssel ohne zweiten Admin/CLI bedeutet heute Aussperrung. Genau das soll der Fallback entschärfen.
+- Initial registration: the password is replaced with a random value, <code>RetiredHash</code> is stored, the epoch is incremented, all sessions are invalidated.
+- <code>KeyOnly = true</code> with at least one key; <code>JSONAuth</code> refuses the password.
+- Removing the last key: only with a new password that must not match the old one.
+- Self-service "Switch to password sign-in": confirm the key, set a new password, remove all keys.
+- Admin: can manage other users' keys after their own fresh confirmation; when removing the last key, a new password must be set.
+- Offline: <code>filebrowser users recover-password &lt;id|username&gt;</code> removes all keys and sets a new password (TTY, without echo).
+- A lost key without a second admin/CLI means lockout today. This is exactly what the fallback is meant to mitigate.
 
-### 2.6 Tests und Doku, die heute das Gegenteil festschreiben
+### 2.6 Tests and docs that currently codify the opposite
 
 - <code>auth/json_test.go:TestJSONAuthRejectsKeyOnlyAccount</code>
 - <code>http/webauthn_test.go:TestWebAuthnLoginAuthorization</code>, <code>TestWebAuthnCredentialManagement</code>
@@ -108,71 +127,72 @@ Die Origin kommt über <code>--webauthn.origin</code>, <code>FB_WEBAUTHN_ORIGIN<
 - <code>cmd/webauthn_test.go</code>
 - <code>docs/authentication.md</code>, <code>docs/superpowers/specs/2026-11-26-webauthn-login-design.md</code>, <code>docs/security-status.md</code>
 
-Diese Tests und Texte müssen mit der neuen Entscheidung bewusst aktualisiert werden; sie sind kein Implementierungsdetail.
+These tests and texts must be deliberately updated with the new decision;
+they are not an implementation detail.
 
-## 3. Zielbild und UX
+## 3. Target design and UX
 
-### 3.1 Zweistufiger Zustandsautomat
+### 3.1 Two-step state machine
 
-Der Login hat drei reguläre Zustände und einen Signup-Sonderzustand:
+The login has three regular states and one signup special state:
 
-1. **Benutzername**: nur Benutzername, optional reCAPTCHA, Button „Weiter“. Kein Passwortfeld.
-2. **Sicherheitsschlüssel**: kein Passwortfeld. Entweder automatisch gestarteter Schlüssel-Flow oder – wenn der Browser den Flow nicht automatisch starten darf – eine große Schaltfläche „Sicherheitsschlüssel bestätigen“. Darunter der Link „Passwort verwenden“ und ein Recovery-Hinweis.
-3. **Passwort**: Passwortfeld, Benutzername sichtbar, Link „Benutzername ändern“, Submit. Der Link „Passwort verwenden“ hat hierher geführt.
-4. **Signup**: klassische Einzelansicht mit Benutzername, Passwort, Wiederholung; kein Methoden-Check, keine Schlüssel-Schaltfläche.
+1. **Username**: only username, optional reCAPTCHA, button "Continue". No password field.
+2. **Security key**: no password field. Either an automatically started key flow or — if the browser may not start the flow automatically — a large button "Confirm security key". Below it the link "Use password" and a recovery hint.
+3. **Password**: password field, username visible, link "Change username", submit. The link "Use password" led here.
+4. **Signup**: classic single view with username, password, confirmation; no method check, no key button.
 
-Übergänge:
+Transitions:
 
-- Benutzername + „Weiter“ → Methoden-Check.
-- <code>securityKey</code> → Zustand 2.
-- <code>password</code> → Zustand 3.
-- Fehler/429/Netzwerk beim Methoden-Check → Fehlermeldung, „Erneut versuchen“ und „Passwort verwenden“ als Ausweg.
-- „Passwort verwenden“ → Zustand 3, Benutzername bleibt erhalten.
-- „Benutzername ändern“ → Zustand 1, Passwort wird verworfen.
-- Signup ein/aus → Zustand 1 zurücksetzen, Fehler und Passwort leeren.
+- Username + "Continue" → method check.
+- <code>securityKey</code> → state 2.
+- <code>password</code> → state 3.
+- Error/429/network during the method check → error message, "Try again" and "Use password" as an escape hatch.
+- "Use password" → state 3, username is preserved.
+- "Change username" → state 1, password is discarded.
+- Signup on/off → reset to state 1, clear errors and password.
 
-### 3.2 Verhalten in den Randfällen
+### 3.2 Behavior in edge cases
 
-**WebAuthn nicht konfiguriert** (<code>securityKeysEnabled == false</code>): klassische Einzelansicht mit Benutzername und Passwort wie heute. Kein Methoden-Check, keine Schlüssel-Schaltfläche. Das ist wichtig für Proxy-Auth, NoAuth und Instanzen ohne WebAuthn-Origin.
+**WebAuthn not configured** (<code>securityKeysEnabled == false</code>): classic single view with username and password as today. No method check, no key button. This is important for proxy auth, NoAuth and instances without a WebAuthn origin.
 
-**Browser ohne WebAuthn-Unterstützung**: Der Methoden-Check läuft trotzdem (er ist reines HTTP). Liefert er <code>securityKey</code>, erscheint die Meldung „Dieses Konto verwendet einen Sicherheitsschlüssel, dieser Browser kann ihn aber nicht verwenden.“ Dazu **der Passwort-Link** (Entscheidung 1) und der Recovery-Hinweis. Kein Passwortfeld in der Standardansicht. So kann ein Nutzer mit Fallback trotzdem hinein; ein Legacy-Konto ohne Fallback bekommt eine klare Meldung statt einer nutzlosen Passworteingabe.
+**Browser without WebAuthn support**: The method check still runs (it is pure HTTP). If it returns <code>securityKey</code>, the message "This account uses a security key, but this browser cannot use one." appears. Along with it **the password link** (decision 1) and the recovery hint. No password field in the default view. This way a user with a fallback can still get in; a legacy account without a fallback gets a clear message instead of a useless password input.
 
-**Unbekannter Benutzer**: Der Methoden-Check liefert <code>password</code>. Es erscheint die Passwortstufe. Nach dem Absenden bleibt die Meldung generisch („Falsche Anmeldedaten“). Es gibt keine „Benutzer existiert nicht“-Antwort.
+**Unknown user**: The method check returns <code>password</code>. The password step appears. After submitting, the message remains generic ("Wrong credentials"). There is no "user does not exist" response.
 
-**Benutzer ohne Schlüssel**: identisch zu „unbekannt“: <code>password</code>, Passwortstufe.
+**User without a key**: identical to "unknown": <code>password</code>, password step.
 
-**Benutzer mit Schlüssel und Fallback**: <code>securityKey</code>, Schlüsselstufe, Passwort nur über den Link.
+**User with a key and fallback**: <code>securityKey</code>, key step, password only via the link.
 
-**Benutzer mit Schlüssel, aber ohne Fallback (Legacy)**: <code>securityKey</code>, Schlüsselstufe, Passwort-Link vorhanden. Nach dem Absenden eines Passworts erscheint die spezifische Meldung „Passwort falsch oder für dieses Konto ist noch kein Fallback-Passwort eingerichtet.“ Dazu der Hinweis, den Schlüssel zu verwenden oder einen Administrator zu kontaktieren. Kein pauschales „wrong credentials“.
+**User with a key but no fallback (legacy)**: <code>securityKey</code>, key step, password link present. After submitting a password, the specific message "Password wrong or no fallback password is set for this account yet." appears. Along with it the hint to use the key or contact an administrator. No blanket "wrong credentials".
 
-**Abbruch/Timeout des Schlüssels**: Meldung „Bestätigung abgebrochen oder abgelaufen“, Button „Erneut versuchen“, Passwort-Link und Recovery-Hinweis. Der Benutzername bleibt erhalten. Der Retry startet eine neue Challenge; die alte ist verbraucht oder läuft ab.
+**Key cancelled/timeout**: message "Confirmation cancelled or expired", button "Try again", password link and recovery hint. The username is preserved. The retry starts a new challenge; the old one is used up or expires.
 
-**Schlüssel defekt / falscher Schlüssel**: Der Browser zeigt alle registrierten <code>allowCredentials</code>; der Nutzer kann einen anderen Schlüssel wählen. Nach einem Fehlschlag: Retry, Passwort-Link, Hinweis auf einen zweiten registrierten Schlüssel und Recovery. Kein stilles Umschalten auf Passwort.
+**Key defective / wrong key**: The browser shows all registered <code>allowCredentials</code>; the user can choose another key. After a failure: retry, password link, hint about a second registered key and recovery. No silent switch to password.
 
-**Methoden-Check schlägt fehl** (429, 5xx, Netzwerk): Fehlermeldung, „Erneut versuchen“, Passwort-Link. Der Passwort-Link ist hier ein bewusster Ausweg, damit ein temporärer Fehler niemanden aussperrt.
+**Method check fails** (429, 5xx, network): error message, "Try again", password link. The password link is a deliberate escape hatch here so that a temporary error does not lock anyone out.
 
-**Signup-Modus**: Benutzername, Passwort, Wiederholung; keine Methode, kein Schlüssel. Nach erfolgreichem Signup wird wie heute direkt mit dem Passwort eingeloggt. Wer danach einen Schlüssel will, registriert ihn in den Einstellungen.
+**Signup mode**: username, password, confirmation; no method, no key. After a successful signup, the user is signed in directly with the password as today. Anyone who wants a key afterwards registers it in the settings.
 
-**Captcha**: Das Widget bleibt auf Stufe 1. Der Methoden-Check verbraucht den reCAPTCHA-Token nicht. Erst <code>loginStart</code> oder <code>/api/login</code> verbraucht ihn. Schlägt ein Schlüssel-Start fehl und der Token ist verbraucht, wird das Widget zurückgesetzt und für den Retry neu verlangt. Bei <code>password</code> bleibt der Token gültig.
+**Captcha**: The widget remains on step 1. The method check does not consume the reCAPTCHA token. Only <code>loginStart</code> or <code>/api/login</code> consumes it. If a key start fails and the token has been consumed, the widget is reset and requested again for the retry. With <code>password</code>, the token remains valid.
 
-**Redirect/Logout-Grund**: <code>route.query.redirect</code> und <code>logout-reason</code> bleiben über alle Stufen erhalten; nach Erfolg wird wie heute navigiert.
+**Redirect/logout reason**: <code>route.query.redirect</code> and <code>logout-reason</code> are preserved across all steps; after success, navigation happens as today.
 
-**Barrierefreiheit/Passwortmanager**: Im Schlüssel-Zustand wird das Passwortfeld **nicht gerendert** (nicht nur per CSS versteckt), damit Passwortmanager es nicht anbieten. Im Passwort-Zustand gibt es ein echtes Formular mit Benutzername und <code>current-password</code>. Fehler haben <code>role="alert"</code>; der Pending-Zustand ist per <code>aria-live</code> angekündigt; beim Stufenwechsel wird der Fokus auf die erste sinnvolle Eingabe bzw. Schaltfläche gesetzt.
+**Accessibility/password managers**: In the key state, the password field is **not rendered** (not merely hidden via CSS) so that password managers do not offer it. In the password state, there is a real form with username and <code>current-password</code>. Errors have <code>role="alert"</code>; the pending state is announced via <code>aria-live</code>; on a step change, focus is set to the first meaningful input or button.
 
-### 3.3 Der Link „Passwort verwenden“
+### 3.3 The link "Use password"
 
-- Position: auf der Schlüssel-Stufe, unter der Schlüssel-Schaltfläche, als sekundärer Textlink (kein Submit-Button).
-- Sichtbarkeit: immer auf der Schlüssel-Stufe, auch bei fehlendem Fallback (Entscheidung 1). Bei fehlendem Fallback erklärt die Passwortstufe nach dem Fehlversuch, dass noch kein Fallback eingerichtet ist.
-- Wirkung: wechselt in den Passwort-Zustand, ohne den Benutzernamen zu verlieren. Kein erneuter Methoden-Check.
-- Sicherheit: Der Link ist reine UI. Das Backend erlaubt Passwort nur, wenn das Konto tatsächlich ein gültiges Passwort hat (<code>KeyOnly == false</code>).
+- Position: on the key step, below the key button, as a secondary text link (not a submit button).
+- Visibility: always on the key step, even without a fallback (decision 1). Without a fallback, the password step explains after the failed attempt that no fallback is set up yet.
+- Effect: switches to the password state without losing the username. No repeated method check.
+- Security: The link is UI only. The backend allows a password only if the account actually has a valid password (<code>KeyOnly == false</code>).
 
-### 3.4 Automatischer Start und Browser-Gesten
+### 3.4 Automatic start and browser gestures
 
-Nach <code>securityKey</code> wird der Schlüssel-Flow **einmal automatisch** versucht: <code>loginStart</code>, dann <code>navigator.credentials.get</code>. Manche Browser verlangen eine unmittelbare Benutzeraktivierung; nach einem <code>await</code> kann diese abgelaufen sein. Deshalb bleibt die sichtbare Schaltfläche „Sicherheitsschlüssel bestätigen“ immer als Retry vorhanden. Das erfüllt „startet direkt“, ohne Nutzer in Browsern auszusperren, die eine Geste verlangen.
+After <code>securityKey</code>, the key flow is attempted **once automatically**: <code>loginStart</code>, then <code>navigator.credentials.get</code>. Some browsers require immediate user activation; after an <code>await</code> it may have expired. Therefore the visible button "Confirm security key" always remains as a retry. This fulfills "starts directly" without locking out users in browsers that require a gesture.
 
-## 4. API-Vertrag
+## 4. API contract
 
-### 4.1 Empfehlung: neuer leichter Endpunkt
+### 4.1 Recommendation: new lightweight endpoint
 
 **<code>POST /api/webauthn/login/method</code>**
 
@@ -191,56 +211,56 @@ Response 200:
 {"method":"securityKey"}
 ~~~
 
-oder
+or
 
 ~~~json
 {"method":"password"}
 ~~~
 
-Regeln:
+Rules:
 
-- <code>securityKey</code> genau dann, wenn das Konto mindestens einen Schlüssel hat (<code>HasSecurityKeys</code>). Die Entscheidung hängt nicht davon ab, ob ein Fallback-Passwort existiert.
-- <code>password</code> für unbekannte Benutzer und für Benutzer ohne Schlüssel. Beide Fälle sind bewusst nicht unterscheidbar.
-- Kein Challenge, keine Session, kein Cookie, kein Token, keine Schlüssel-Metadaten (keine Anzahl, keine Labels, keine IDs).
+- <code>securityKey</code> exactly when the account has at least one key (<code>HasSecurityKeys</code>). The decision does not depend on whether a fallback password exists.
+- <code>password</code> for unknown users and for users without keys. Both cases are deliberately indistinguishable.
+- No challenge, no session, no cookie, no token, no key metadata (no count, no labels, no IDs).
 - <code>Cache-Control: no-store</code>; <code>Content-Type: application/json; charset=utf-8</code>.
-- Request wird strikt dekodiert (nur <code>username</code>, maximal 64 KiB, 1–256 Bytes).
-- <code>Origin</code> wird wie bei den anderen WebAuthn-Endpunkten geprüft, wenn vorhanden.
-- Nur registriert, wenn <code>securityKeyAuth != nil</code>; sonst existiert der Pfad nicht (404).
+- Request is decoded strictly (only <code>username</code>, at most 64 KiB, 1–256 bytes).
+- <code>Origin</code> is checked as with the other WebAuthn endpoints, if present.
+- Registered only when <code>securityKeyAuth != nil</code>; otherwise the path does not exist (404).
 
-Statuscodes:
+Status codes:
 
-| Code | Bedeutung |
+| Code | Meaning |
 | --- | --- |
-| 200 | Methode ermittelt, auch für unbekannte Benutzer |
-| 400 | Kein JSON, unbekanntes Feld, leerer/zu langer Benutzername |
-| 403 | Cross-Origin-Request |
-| 404 | WebAuthn ist nicht konfiguriert (Route fehlt) |
-| 429 | Lookup-Rate-Limit überschritten |
-| 500 | Speicherfehler |
+| 200 | Method determined, also for unknown users |
+| 400 | No JSON, unknown field, empty/too long username |
+| 403 | Cross-origin request |
+| 404 | WebAuthn is not configured (route missing) |
+| 429 | Lookup rate limit exceeded |
+| 500 | Storage error |
 
-Fehlertexte bleiben die bestehenden generischen Texte von <code>handle</code> (z. B. <code>400 Bad Request</code>, <code>403 Forbidden</code>, <code>429 Too Many Requests</code>). Es gibt keinen kontospezifischen Fehlertext.
+Error texts remain the existing generic texts from <code>handle</code> (e.g. <code>400 Bad Request</code>, <code>403 Forbidden</code>, <code>429 Too Many Requests</code>). There is no account-specific error text.
 
-### 4.2 Warum ein neuer Endpunkt und keine Erweiterung von loginStart
+### 4.2 Why a new endpoint and not an extension of loginStart
 
-<code>loginStart</code> ist kein Status-Endpunkt, sondern der Beginn einer Zeremonie. Eine Erweiterung um einen Probe-Modus hätte mehrere Nachteile:
+<code>loginStart</code> is not a status endpoint but the beginning of a ceremony. Extending it with a probe mode would have several disadvantages:
 
-1. **Captcha-Verbrauch:** <code>loginStart</code> prüft reCAPTCHA vor der Konto-Prüfung. Ein Probe-Aufruf würde den einmalig verwendbaren Token verbrauchen; die anschließende Passwortanmeldung würde scheitern. Eine Umstellung der Prüfreihenfolge erzeugt neue Timing-/Oracle-Probleme.
-2. **Challenge-Kapazität:** Ein Probe-Modus müsste entweder eine Challenge erzeugen und wegwerfen (Cache-/DoS-Last) oder eine zweite Antwortform außerhalb des Challenge-Vertrags liefern.
-3. **Fehlersemantik:** <code>loginStart</code> beantwortet unbekannten Benutzer, fehlenden Schlüssel, ungültiges Captcha und Rate-Limit bewusst gleich (403). Die UI kann daraus keinen sauberen Zustandswechsel ableiten.
-4. **Rate-Limit/Trennung:** Ein Lookup braucht ein anderes Budget als eine Zeremonie; getrennte Endpunkte lassen sich unabhängig begrenzen und beobachten.
-5. **Challenge-Bindung:** Der neue Endpunkt kann keine Challenge ausstellen und kein Finish auslösen. Die Bindung bleibt ausschließlich in <code>loginStart</code>/<code>loginFinish</code>.
+1. **Captcha consumption:** <code>loginStart</code> checks reCAPTCHA before the account check. A probe call would consume the single-use token; the subsequent password sign-in would fail. Changing the check order creates new timing/oracle problems.
+2. **Challenge capacity:** A probe mode would have to either create and discard a challenge (cache/DoS load) or return a second response shape outside the challenge contract.
+3. **Error semantics:** <code>loginStart</code> deliberately answers unknown user, missing key, invalid captcha and rate limit the same way (403). The UI cannot derive a clean state transition from that.
+4. **Rate limit/separation:** A lookup needs a different budget than a ceremony; separate endpoints can be limited and observed independently.
+5. **Challenge binding:** The new endpoint cannot issue a challenge and cannot trigger a finish. The binding remains exclusively in <code>loginStart</code>/<code>loginFinish</code>.
 
-Die Alternative „<code>loginStart</code> direkt als Check verwenden“ wird in Abschnitt 7.1 bewertet.
+The alternative "use <code>loginStart</code> directly as a check" is evaluated in section 7.1.
 
-### 4.3 Bestehende Endpunkte bleiben im Kern unverändert
+### 4.3 Existing endpoints remain unchanged at their core
 
-- <code>POST /api/webauthn/login/start</code>: gleicher Request/Response, gleiche Challenge-Bindung. Einzige fachliche Änderung: Die Prüfung lautet künftig „mindestens ein Schlüssel vorhanden“ statt „<code>KeyOnly</code>“. Ein Konto mit Schlüssel und Fallback darf den Schlüssel-Flow starten.
-- <code>POST /api/webauthn/login/finish</code>: unverändert; prüft weiterhin Epoch, Origin, Signatur, UV, Clone-Warning und aktualisiert den Zähler.
-- <code>POST /api/webauthn/verify/start|finish</code>, <code>register/start|finish</code>, <code>users/{id}</code>, <code>users/{id}/remove</code>: bleiben, werden aber auf <code>HasSecurityKeys</code> statt <code>KeyOnly</code> umgestellt, wo es um „hat Schlüssel“ geht.
+- <code>POST /api/webauthn/login/start</code>: same request/response, same challenge binding. The only functional change: the check will be "at least one key present" instead of "<code>KeyOnly</code>". An account with a key and fallback may start the key flow.
+- <code>POST /api/webauthn/login/finish</code>: unchanged; still checks epoch, origin, signature, UV, clone warning and updates the counter.
+- <code>POST /api/webauthn/verify/start|finish</code>, <code>register/start|finish</code>, <code>users/{id}</code>, <code>users/{id}/remove</code>: remain, but are changed to <code>HasSecurityKeys</code> instead of <code>KeyOnly</code> where "has keys" is meant.
 
-### 4.4 Zusatz-Endpunkt für das Fallback-Passwort
+### 4.4 Additional endpoint for the fallback password
 
-Damit Entscheidung 1 auch für Legacy-Konten und für Passwortänderungen funktioniert, braucht es einen schlüsselgeschützten Weg, ein Fallback-Passwort zu setzen oder zu ändern, ohne die Schlüssel zu entfernen:
+So that decision 1 also works for legacy accounts and for password changes, a key-protected way is needed to set or change a fallback password without removing the keys:
 
 **<code>POST /api/webauthn/users/{id}/fallback-password</code>**
 
@@ -251,198 +271,198 @@ Request:
 ~~~
 
 - Auth: <code>withSelfOrAdmin</code>, <code>guard(..., false)</code>.
-- <code>proof</code> kommt aus <code>verify/start</code> mit der neuen Aktion <code>set-fallback-password</code>, gebunden an Actor, Session, Ziel-ID, Ziel-Epoch und Aktion.
-- Setzt atomar <code>user.Password = neuer Hash</code>, <code>state.PasswordFallback = true</code>, <code>state.RetiredHash = ""</code>; erhöht die Epoch (meldet alle Sessions ab, auch die aktuelle).
-- Antwort 204; 400 bei ungültigem/zu kurzem Passwort; 403 bei fehlendem/falschem Proof; 409 bei stale Epoch; 404 bei unbekanntem Ziel.
-- Nicht für Konten ohne Schlüssel gedacht; dort gilt der normale Passwortweg.
+- <code>proof</code> comes from <code>verify/start</code> with the new action <code>set-fallback-password</code>, bound to actor, session, target ID, target epoch and action.
+- Atomically sets <code>user.Password = new hash</code>, <code>state.PasswordFallback = true</code>, <code>state.RetiredHash = ""</code>; increments the epoch (signs out all sessions, including the current one).
+- Response 204; 400 for an invalid/too short password; 403 for a missing/wrong proof; 409 for a stale epoch; 404 for an unknown target.
+- Not intended for accounts without keys; there the normal password path applies.
 
-Dieser Endpunkt ist auch der Weg, wie ein Legacy-Konto nach einer erfolgreichen Schlüsselanmeldung einen Fallback einrichtet. Er ist nicht Teil des Login-Flows selbst, sondern die sichere Voraussetzung dafür.
+This endpoint is also the way a legacy account sets up a fallback after a successful key sign-in. It is not part of the login flow itself but the secure prerequisite for it.
 
-### 4.5 Rate-Limits und Budgets
+### 4.5 Rate limits and budgets
 
-- Methoden-Check: **10 Anfragen/Minute pro Peer-IP** und **20 Anfragen/Minute pro normalisiertem Benutzernamen**. Die Map ist begrenzt (z. B. 1024 Einträge), abgelaufene Einträge werden bereinigt; ist sie voll, wird nur noch das IP-Limit durchgesetzt, damit ein Angreifer nicht global blockieren kann.
-- <code>loginStart</code>/<code>loginFinish</code>: bestehendes anonymes Budget 60/Minute pro Peer-IP bleibt.
-- Passwort-Login auf JSON-Instanzen mit WebAuthn: **10/Minute pro IP** und **20/Minute pro Benutzername**, zusätzlich zu bcrypt und optionalem Captcha. Das ist neu und wegen des Fallbacks wichtig.
-- Pro Konto höchstens **8 gleichzeitig offene Login-Challenges**; darüber wird die älteste verdrängt oder mit 429 abgelehnt. Das verhindert, dass ein Angreifer den 1024er-Cache mit Challenges für ein bekanntes Schlüssel-Konto füllt.
-- Peer-IP ist <code>r.RemoteAddr</code> wie im bestehenden Guard, nicht ein vom Client gelieferter Forwarded-Header. Hinter einem Reverse Proxy gelten die Limits für den Proxy; das ist die bestehende, dokumentierte Einschränkung.
+- Method check: **10 requests/minute per peer IP** and **20 requests/minute per normalized username**. The map is bounded (e.g. 1024 entries), expired entries are cleaned up; when it is full, only the IP limit is enforced so that an attacker cannot block globally.
+- <code>loginStart</code>/<code>loginFinish</code>: existing anonymous budget of 60/minute per peer IP remains.
+- Password login on JSON instances with WebAuthn: **10/minute per IP** and **20/minute per username**, in addition to bcrypt and optional captcha. This is new and important because of the fallback.
+- Per account at most **8 simultaneously open login challenges**; beyond that, the oldest is evicted or rejected with 429. This prevents an attacker from filling the 1024-entry cache with challenges for a known key account.
+- Peer IP is <code>r.RemoteAddr</code> as in the existing guard, not a client-supplied forwarded header. Behind a reverse proxy, the limits apply to the proxy; this is the existing, documented limitation.
 
-## 5. Sicherheit
+## 5. Security
 
-### 5.1 User-Enumeration durch „hat Schlüssel“
+### 5.1 User enumeration via "has keys"
 
-Der Methoden-Endpunkt ist ein **bewusstes Enrollment-Oracle**: Wer einen Benutzernamen kennt, erfährt, ob dafür ein Schlüssel hinterlegt ist. Das ist der Preis für die gewünschte UX. Bewertung:
+The method endpoint is a **deliberate enrollment oracle**: anyone who knows a username learns whether a key is registered for it. That is the price of the desired UX. Assessment:
 
-- <code>loginStart</code> verrät enrollte Konten heute bereits: Es liefert 200 plus <code>allowCredentials</code> für Schlüssel-Konten und 403 sonst. Wer den reCAPTCHA-Token lösen kann (oder wenn Captcha aus ist), kann das schon jetzt beobachten.
-- Ist Signup aktiv, verrät <code>POST /api/signup</code> mit 409 bereits existierende Benutzernamen.
-- Der neue Endpunkt macht die Abfrage billiger und ohne Captcha. Das erhöht die Sichtbarkeit, aber nicht die grundsätzlich neue Information.
+- <code>loginStart</code> already reveals enrolled accounts today: it returns 200 plus <code>allowCredentials</code> for key accounts and 403 otherwise. Anyone who can solve the reCAPTCHA token (or when captcha is off) can already observe this.
+- If signup is active, <code>POST /api/signup</code> with 409 already reveals existing usernames.
+- The new endpoint makes the query cheaper and captcha-free. That increases visibility but not the fundamentally new information.
 
-Gegenmaßnahmen:
+Countermeasures:
 
-- Unbekannt und „kein Schlüssel“ liefern identisch <code>{"method":"password"}</code>.
-- Keine Schlüsselanzahl, keine Labels, keine IDs, keine Konto-Metadaten.
-- Striktes Rate-Limit pro IP und pro Benutzername; keine dauerhafte Kontosperre.
-- Keine unterschiedlichen Fehlertexte; 200 auch für unbekannte Benutzer.
-- Kein Captcha-Verbrauch, damit die Passwortstufe danach funktioniert.
-- Monitoring/Log-Auswertung auf hohe 429-Raten; keine Benutzernamen im Erfolgs-Log.
-- Doku und Restrisiko in <code>docs/security-status.md</code> festhalten.
+- Unknown and "no key" return identically <code>{"method":"password"}</code>.
+- No key count, no labels, no IDs, no account metadata.
+- Strict rate limit per IP and per username; no permanent account lockout.
+- No differing error texts; 200 also for unknown users.
+- No captcha consumption so that the password step still works afterwards.
+- Monitoring/log evaluation for high 429 rates; no usernames in the success log.
+- Record the docs and residual risk in <code>docs/security-status.md</code>.
 
-Restrisiko: Ein Angreifer mit vielen IPs kann Enrollment für bekannte Benutzernamen enumerieren. Das wird akzeptiert, weil die Alternative (kein Methoden-Check) die gewünschte UX verhindert und weil <code>loginStart</code> dieselbe Information bereits preisgibt. Wer das nicht akzeptiert, muss auf Passkeys/Conditional UI (Abschnitt 7.2) wechseln.
+Residual risk: An attacker with many IPs can enumerate enrollment for known usernames. This is accepted because the alternative (no method check) prevents the desired UX and because <code>loginStart</code> already discloses the same information. Anyone who does not accept this must move to passkeys/Conditional UI (section 7.2).
 
 ### 5.2 Timing
 
-<code>Users.Get</code> hydratisiert den Sicherheitszustand bereits in derselben Bolt-Transaktion (<code>hydrateUserSecurity</code>). Der Methoden-Endpunkt braucht daher **keinen zweiten <code>SecurityKeys.Get</code>**; unbekannt und bekannt unterscheiden sich nur durch den einen User-Lookup. Das ist deutlich besser als ein separater Security-Store-Aufruf. Zusätzlich greifen die Rate-Limits. Von künstlichen festen Sleeps wird abgeraten: Sie kosten Durchsatz und sind als Schutz unzuverlässig. Bei Bedarf kann ein kleiner, konstanter Delay gemessen und nur bei nachgewiesenem Unterschied ergänzt werden.
+<code>Users.Get</code> already hydrates the security state in the same Bolt transaction (<code>hydrateUserSecurity</code>). The method endpoint therefore needs **no second <code>SecurityKeys.Get</code>**; unknown and known differ only by the single user lookup. This is significantly better than a separate security-store call. In addition, the rate limits apply. Artificial fixed sleeps are discouraged: they cost throughput and are unreliable as protection. If needed, a small constant delay can be measured and added only when a difference is demonstrated.
 
-### 5.3 Brute-Force und Rate-Limit
+### 5.3 Brute force and rate limit
 
-Der Methoden-Endpunkt prüft keine Credentials und ist kein Brute-Force-Ziel. Der Fallback macht aber den Passwort-Login für Schlüssel-Konten wieder relevant. Deshalb:
+The method endpoint checks no credentials and is not a brute-force target. However, the fallback makes password login relevant again for key accounts. Therefore:
 
-- Passwort-Login auf WebAuthn-Instanzen limitieren (Abschnitt 4.5).
-- reCAPTCHA, falls konfiguriert, weiterhin vor dem Passwortvergleich prüfen.
-- Keine dauerhafte Sperre, nur temporäre 429; legitime Nutzer sollen nach kurzer Wartezeit wieder hinein.
-- Keine Unterscheidung „Benutzer existiert“ vs. „Passwort falsch“ im Response.
+- Limit password login on WebAuthn instances (section 4.5).
+- If configured, still check reCAPTCHA before the password comparison.
+- No permanent lockout, only temporary 429; legitimate users should get back in after a short wait.
+- No distinction between "user exists" and "wrong password" in the response.
 
-### 5.4 CSRF und Origin
+### 5.4 CSRF and origin
 
-- Der Methoden-Endpunkt ist ein POST mit JSON, ohne Zustandsänderung und ohne Cookie. Ein CSRF-Token ist nicht erforderlich; der bestehende <code>Origin</code>-Check des Guards bleibt.
-- Der Fallback-Passwort-Endpunkt ist zustandsändernd, benötigt aber ein gültiges JWT (X-Auth) und einen frischen Schlüssel-Proof; ein reiner Cross-Site-Request ohne Token scheitert.
-- Keine CORS-Header; die Anwendung ist same-origin.
-- <code>/api/login</code> prüft heute keine Origin. Das bleibt so, um CLI/Reverse-Proxy-Clients nicht zu brechen; Login-CSRF ist ein separates Thema und wird hier nicht zusätzlich verschärft. Der Fallback-Link ändert daran nichts.
+- The method endpoint is a POST with JSON, without a state change and without a cookie. A CSRF token is not required; the guard's existing <code>Origin</code> check remains.
+- The fallback-password endpoint is state-changing but requires a valid JWT (X-Auth) and a fresh key proof; a pure cross-site request without a token fails.
+- No CORS headers; the application is same-origin.
+- <code>/api/login</code> does not check an origin today. This remains so as not to break CLI/reverse-proxy clients; login CSRF is a separate topic and is not additionally tightened here. The fallback link does not change this.
 
-### 5.5 Session- und Epoch-Verhalten
+### 5.5 Session and epoch behavior
 
-- Der Methoden-Endpunkt erzeugt keine Session und keine Challenge.
-- <code>loginStart</code> bindet die Challenge an <code>account.ID</code> und <code>state.Epoch</code>.
-- <code>loginFinish</code> lädt Konto und Zustand neu, prüft Epoch, <code>HasSecurityKeys</code>, Origin, Signatur, UV und Clone-Warning; eine veraltete Challenge schlägt fehl.
-- Schlüsselregistrierung, Fallback-Passwort-Änderung und Entfernen des letzten Schlüssels erhöhen die Epoch und invalidieren bestehende Sessions. Das ist konsistent mit dem heutigen Verhalten.
-- Ein Fallback-Passwort-Login erzeugt ein normales JWT mit der aktuellen <code>SessionVersion</code>; eine spätere Epoch-Erhöhung entwertet es.
+- The method endpoint creates no session and no challenge.
+- <code>loginStart</code> binds the challenge to <code>account.ID</code> and <code>state.Epoch</code>.
+- <code>loginFinish</code> reloads the account and state, checks epoch, <code>HasSecurityKeys</code>, origin, signature, UV and clone warning; a stale challenge fails.
+- Key registration, fallback password change and removal of the last key increment the epoch and invalidate existing sessions. This is consistent with today's behavior.
+- A fallback password login creates a normal JWT with the current <code>SessionVersion</code>; a later epoch increment invalidates it.
 
-### 5.6 Keine Umgehung der Passwortpflicht
+### 5.6 No bypass of the password requirement
 
-Die UI entscheidet nie über die Authentifizierung. Auch wenn jemand den Methoden-Endpunkt manipuliert oder direkt <code>/api/login</code> aufruft:
+The UI never decides about authentication. Even if someone manipulates the method endpoint or calls <code>/api/login</code> directly:
 
-- <code>JSONAuth.Auth</code> akzeptiert ein Passwort nur, wenn das Konto ein gültiges Passwort hat (<code>KeyOnly == false</code>). Legacy-Konten ohne Fallback bleiben gesperrt.
-- <code>loginStart</code> akzeptiert nur Konten mit mindestens einem Schlüssel und passender Epoch.
-- Sensible Kontooperationen für Schlüssel-Konten verlangen weiterhin einen frischen Schlüssel-Proof; das Fallback-Passwort ist **nur Login**, kein Generalschlüssel für Schlüsselverwaltung oder Kontolöschung.
+- <code>JSONAuth.Auth</code> accepts a password only if the account has a valid password (<code>KeyOnly == false</code>). Legacy accounts without a fallback remain locked.
+- <code>loginStart</code> accepts only accounts with at least one key and a matching epoch.
+- Sensitive account operations for key accounts still require a fresh key proof; the fallback password is **login only**, not a master key for key management or account deletion.
 
-### 5.7 Risiko des Passwort-Fallbacks
+### 5.7 Risk of the password fallback
 
-Mit Entscheidung 1 ist die Anmeldung „Passwort **oder** Schlüssel“, nicht mehr „nur Schlüssel“. Ein gestohlenes oder wiederverwendetes Passwort kann ein Konto wieder öffnen, auch wenn ein Schlüssel registriert ist. Das ist eine bewusste Abschwächung gegenüber dem heutigen Modell. Gegenmaßnahmen:
+With decision 1, sign-in is "password **or** key", no longer "key only". A stolen or reused password can reopen an account even if a key is registered. This is a deliberate weakening compared with today's model. Countermeasures:
 
-- Bestehende Passwortrichtlinie (Mindestlänge, Common-Password-Liste) gilt weiter; beim Enrollen wird erklärt, dass das aktuelle Passwort als Fallback gültig bleibt und stark/einzigartig sein muss.
-- Passwort-Login wird rate-limitiert und bleibt optional captcha-geschützt.
-- Der Fallback autorisiert keine Schlüssel-/Kontoänderungen; dafür ist der Schlüssel nötig.
-- Doku empfiehlt für Hochsicherheitsumgebungen, den Fallback bewusst nicht zu nutzen bzw. das Passwort lang und zufällig zu wählen. Eine spätere Instanz-Option „Fallback deaktivieren“ ist möglich, aber nicht Teil dieses Plans.
+- The existing password policy (minimum length, common-password list) still applies; during enrollment it is explained that the current password remains valid as a fallback and must be strong/unique.
+- Password login is rate-limited and remains optionally captcha-protected.
+- The fallback authorizes no key/account changes; the key is required for that.
+- The docs recommend for high-security environments deliberately not using the fallback or choosing a long random password. A later instance option "disable fallback" is possible but not part of this plan.
 
-### 5.8 Verlorener oder defekter Schlüssel
+### 5.8 Lost or defective key
 
-- **Fallback vorhanden:** Über „Passwort verwenden“ anmelden.
-- **Fallback vergessen:** Ein Administrator setzt über den neuen Endpunkt ein neues Fallback-Passwort (mit eigenem frischem Proof); die Schlüssel bleiben erhalten.
-- **Kein Fallback (Legacy) oder alles verloren:** Offline <code>filebrowser users recover-password &lt;id|username&gt;</code> auf dem gestoppten Server; entfernt alle Schlüssel und setzt ein neues Passwort. Alternativ kann ein Administrator die Schlüssel mit neuer Passwortvergabe zurücksetzen.
-- **Schlüssel defekt, aber zweiter Schlüssel vorhanden:** Der Browser bietet alle <code>allowCredentials</code> an; der Nutzer wählt den zweiten. Die UI soll das ausdrücklich erwähnen.
-- **Schlüssel defekt, kein zweiter:** Fallback oder Recovery.
-- Es gibt weiterhin keinen E-Mail-Reset und keine Recovery-Codes. Das ist eine bewusste, dokumentierte Einschränkung.
+- **Fallback present:** Sign in via "Use password".
+- **Fallback forgotten:** An administrator sets a new fallback password via the new endpoint (with their own fresh proof); the keys remain.
+- **No fallback (legacy) or everything lost:** Offline <code>filebrowser users recover-password &lt;id|username&gt;</code> on the stopped server; removes all keys and sets a new password. Alternatively, an administrator can reset the keys while assigning a new password.
+- **Key defective but a second key present:** The browser offers all <code>allowCredentials</code>; the user chooses the second one. The UI should mention this explicitly.
+- **Key defective, no second one:** Fallback or recovery.
+- There is still no email reset and no recovery codes. This is a deliberate, documented limitation.
 
-### 5.9 Challenge-DoS
+### 5.9 Challenge DoS
 
-Der Methoden-Endpunkt macht Schlüssel-Konten leichter auffindbar; ein Angreifer könnte danach <code>loginStart</code> für diese Konten aufrufen, ohne zu finishen. Gegenmaßnahmen: bestehendes 60/Minute-IP-Limit, neues Pro-Konto-Limit von 8 offenen Login-Challenges, TTL 2 Minuten, globaler 1024er-Deckel mit Bereinigung. Der Methoden-Endpunkt selbst erzeugt keine Cache-Einträge.
+The method endpoint makes key accounts easier to find; an attacker could then call <code>loginStart</code> for these accounts without finishing. Countermeasures: existing 60/minute IP limit, new per-account limit of 8 open login challenges, TTL 2 minutes, global 1024 cap with cleanup. The method endpoint itself creates no cache entries.
 
-### 5.10 Restrisiko-Tabelle
+### 5.10 Residual-risk table
 
-| Risiko | Bewertung | Maßnahme |
+| Risk | Assessment | Measure |
 | --- | --- | --- |
-| Enrollment-Enumeration über <code>/login/method</code> | mittel/niedrig | gleiche Antwort für unbekannt/kein Schlüssel, Rate-Limits, keine Metadaten, Doku |
-| Timing-Unterschied bekannt/unbekannt | niedrig | ein einziger hydratisierter User-Lookup, Rate-Limits |
-| Brute-Force auf Fallback-Passwort | mittel | Rate-Limit, Captcha, bcrypt, starke Passwortrichtlinie |
-| Gestohlenes Fallback-Passwort | mittel | Fallback nur Login, keine Schlüsselverwaltung; Doku/Warnung |
-| Challenge-Cache-DoS | mittel | Pro-Konto-Cap, TTL, globaler Cap, IP-Limit |
-| Legacy-Konto ohne Fallback | niedrig | klare Meldung, Admin/CLI-Recovery |
-| Falsche Origin/Proxy | niedrig | bestehender Origin-Check, fail-closed-Konfiguration |
+| Enrollment enumeration via <code>/login/method</code> | medium/low | same response for unknown/no key, rate limits, no metadata, docs |
+| Timing difference known/unknown | low | a single hydrated user lookup, rate limits |
+| Brute force on fallback password | medium | rate limit, captcha, bcrypt, strong password policy |
+| Stolen fallback password | medium | fallback is login only, no key management; docs/warning |
+| Challenge cache DoS | medium | per-account cap, TTL, global cap, IP limit |
+| Legacy account without fallback | low | clear message, admin/CLI recovery |
+| Wrong origin/proxy | low | existing origin check, fail-closed configuration |
 
-## 6. Konkrete Änderungen
+## 6. Concrete changes
 
 ### 6.1 Backend
 
 **<code>users/users.go</code>**
 
-- Neues server-only Feld <code>HasSecurityKeys bool</code> (<code>json:"-" yaml:"-"</code>).
-- <code>KeyOnly</code> bleibt, bedeutet aber präzise: „hat Schlüssel **und** kein nutzbares Passwort“ (nur Legacy). Kommentar entsprechend ändern.
+- New server-only field <code>HasSecurityKeys bool</code> (<code>json:"-" yaml:"-"</code>).
+- <code>KeyOnly</code> remains but means precisely: "has keys **and** no usable password" (legacy only). Change the comment accordingly.
 
 **<code>users/security_keys.go</code>**
 
-- <code>SecurityState</code> um <code>PasswordFallback bool</code> erweitern (persistiert, privat, JSON backward-compatible: fehlendes Feld = false = Legacy).
-- Kommentar/Doku der Zustände: <code>Epoch</code>, <code>Handle</code>, <code>Keys</code>, <code>RetiredHash</code>, <code>PasswordFallback</code>.
-- <code>ErrKeyOnlyAccount</code> bleibt für Legacy-Meldungen.
+- Extend <code>SecurityState</code> with <code>PasswordFallback bool</code> (persisted, private, JSON backward-compatible: missing field = false = legacy).
+- Comment/docs of the states: <code>Epoch</code>, <code>Handle</code>, <code>Keys</code>, <code>RetiredHash</code>, <code>PasswordFallback</code>.
+- <code>ErrKeyOnlyAccount</code> remains for legacy messages.
 
 **<code>storage/bolt/users.go</code>**
 
 - <code>hydrateUserSecurity</code>: <code>HasSecurityKeys = len(state.Keys) != 0</code>; <code>KeyOnly = HasSecurityKeys && !state.PasswordFallback</code>.
-- <code>updateApproved</code>: Passwortänderung nur blockieren, wenn <code>KeyOnly</code> (Legacy); für Schlüssel-Konten mit Fallback erlauben. Username-Längenlimit weiter an <code>HasSecurityKeys</code> knüpfen.
-- Rückgabewerte <code>user.SessionVersion</code>, <code>user.KeyOnly</code>, <code>user.HasSecurityKeys</code> konsistent setzen.
+- <code>updateApproved</code>: block a password change only when <code>KeyOnly</code> (legacy); allow it for key accounts with a fallback. Continue to tie the username length limit to <code>HasSecurityKeys</code>.
+- Set return values <code>user.SessionVersion</code>, <code>user.KeyOnly</code>, <code>user.HasSecurityKeys</code> consistently.
 
 **<code>storage/bolt/user_security.go</code>**
 
 - <code>change</code>:
-  - Erstregistrierung (<code>previous keys == 0</code>, neue <code>keys &gt; 0</code>): Passwort **nicht** randomisieren; <code>PasswordFallback = user.Password != ""</code>; <code>RetiredHash = ""</code>; Handle erzeugen; Epoch erhöhen.
-  - Schlüssel vorhanden, Schlüssel bleiben: bei <code>PasswordFallback</code> Passwortänderung zulassen; sonst alten Hash erzwingen. <code>PasswordFallback</code> kann durch den neuen Endpunkt auf true gesetzt werden; dann den neuen Hash übernehmen und <code>RetiredHash</code> leeren.
-  - Letzten Schlüssel entfernen: bei <code>PasswordFallback</code> kein neues Passwort nötig; bei Legacy weiterhin neues, vom alten verschiedenes Passwort verlangen. Handle/<code>RetiredHash</code> leeren.
-  - Validierung: Handle 32 Bytes und gültige Keys, aber <code>RetiredHash</code> darf leer sein.
-- <code>UpdateCredential</code> unverändert.
-- Keine Secrets in Logs/JSON/YAML.
+  - Initial registration (<code>previous keys == 0</code>, new <code>keys &gt; 0</code>): **do not** randomize the password; <code>PasswordFallback = user.Password != ""</code>; <code>RetiredHash = ""</code>; create handle; increment epoch.
+  - Key present, key remains: allow a password change when <code>PasswordFallback</code>; otherwise enforce the old hash. <code>PasswordFallback</code> can be set to true by the new endpoint; then adopt the new hash and clear <code>RetiredHash</code>.
+  - Remove the last key: with <code>PasswordFallback</code> no new password is needed; with legacy, continue to require a new password different from the old one. Clear handle/<code>RetiredHash</code>.
+  - Validation: handle 32 bytes and valid keys, but <code>RetiredHash</code> may be empty.
+- <code>UpdateCredential</code> unchanged.
+- No secrets in logs/JSON/YAML.
 
 **<code>auth/json.go</code>**
 
-- Keine grundlegende Änderung: <code>KeyOnly</code> bleibt die Ablehnung für Legacy. Kommentar und Test an das neue Modell anpassen: Konten mit <code>HasSecurityKeys</code> und <code>PasswordFallback</code> dürfen Passwort.
+- No fundamental change: <code>KeyOnly</code> remains the rejection for legacy. Adapt the comment and test to the new model: accounts with <code>HasSecurityKeys</code> and <code>PasswordFallback</code> may use a password.
 
 **<code>http/webauthn.go</code>**
 
-- <code>loginStart</code>: <code>!account.KeyOnly</code> → <code>len(state.Keys) == 0</code>; Epoch-Prüfung bleibt.
-- <code>assertion</code>: <code>!user.KeyOnly</code> entfernen; stattdessen <code>len(state.Keys) == 0</code> und Epoch prüfen.
+- <code>loginStart</code>: <code>!account.KeyOnly</code> → <code>len(state.Keys) == 0</code>; the epoch check remains.
+- <code>assertion</code>: remove <code>!user.KeyOnly</code>; instead check <code>len(state.Keys) == 0</code> and epoch.
 - <code>verifyStart</code>: <code>!d.user.KeyOnly</code> → <code>!d.user.HasSecurityKeys</code>.
-- <code>fresh</code>: Schlüssel-Konten nur mit Proof; Konten ohne Schlüssel mit Passwort. Das Fallback-Passwort autorisiert keine Schlüssel-/Kontoänderung.
-- <code>registerStart</code>: <code>d.user.LockPassword &amp;&amp; !d.user.KeyOnly</code> → <code>d.user.LockPassword &amp;&amp; !d.user.HasSecurityKeys</code> (Lock verhindert weiterhin die Ersteinrichtung, nicht das Hinzufügen eines Backup-Schlüssels).
-- <code>remove</code>: Zielkonto laden; beim Entfernen aller Schlüssel <code>newPassword</code> nur verlangen, wenn <code>target.KeyOnly</code> (Legacy). Sonst 204 ohne neues Passwort.
-- Neuer Handler <code>setFallbackPassword</code>; <code>keyOperationAllowed</code> um <code>set-fallback-password</code> für Self/Admin erweitern.
-- Neuer Handler <code>loginMethod</code>; Antwort <code>{method}</code>; nutzt <code>account.HasSecurityKeys</code>.
-- <code>guard</code>/<code>start</code>/<code>beginAssertion</code>/<code>loginFinish</code> bleiben im Kern unverändert.
+- <code>fresh</code>: key accounts only with proof; accounts without keys with password. The fallback password authorizes no key/account change.
+- <code>registerStart</code>: <code>d.user.LockPassword &amp;&amp; !d.user.KeyOnly</code> → <code>d.user.LockPassword &amp;&amp; !d.user.HasSecurityKeys</code> (lock still prevents initial setup, not adding a backup key).
+- <code>remove</code>: load the target account; when removing all keys, require <code>newPassword</code> only when <code>target.KeyOnly</code> (legacy). Otherwise 204 without a new password.
+- New handler <code>setFallbackPassword</code>; extend <code>keyOperationAllowed</code> with <code>set-fallback-password</code> for self/admin.
+- New handler <code>loginMethod</code>; response <code>{method}</code>; uses <code>account.HasSecurityKeys</code>.
+- <code>guard</code>/<code>start</code>/<code>beginAssertion</code>/<code>loginFinish</code> remain unchanged at their core.
 
 **<code>http/webauthn_challenges.go</code>**
 
-- <code>lookupAttempts</code>-Map und <code>allowLookup(peer, username)</code> für IP- und Benutzername-Limits; begrenzte Map, Bereinigung.
-- <code>allowLogin(peer, username)</code> für den Passwort-Login auf WebAuthn-Instanzen.
-- <code>countLogin(actorID)</code> oder äquivalente Zählung für den Pro-Konto-Cap; ggf. LRU-Verdrängung.
-- Bestehendes <code>allowAnonymous</code> unverändert.
+- <code>lookupAttempts</code> map and <code>allowLookup(peer, username)</code> for IP and username limits; bounded map, cleanup.
+- <code>allowLogin(peer, username)</code> for password login on WebAuthn instances.
+- <code>countLogin(actorID)</code> or an equivalent count for the per-account cap; LRU eviction if needed.
+- Existing <code>allowAnonymous</code> unchanged.
 
 **<code>http/http.go</code>**
 
-- Route <code>POST /api/webauthn/login/method</code> mit <code>keyAuth.guard(keyAuth.loginMethod, false)</code> registrieren.
-- Route <code>POST /api/webauthn/users/{id:[0-9]+}/fallback-password</code> mit <code>withSelfOrAdmin</code> registrieren.
-- Reihenfolge/Subrouter wie bestehende <code>/webauthn</code>-Routen.
+- Register route <code>POST /api/webauthn/login/method</code> with <code>keyAuth.guard(keyAuth.loginMethod, false)</code>.
+- Register route <code>POST /api/webauthn/users/{id:[0-9]+}/fallback-password</code> with <code>withSelfOrAdmin</code>.
+- Order/subrouter as with existing <code>/webauthn</code> routes.
 
 **<code>http/auth.go</code>**
 
-- <code>userInfo</code> und <code>printToken</code> um <code>HasSecurityKeys</code> erweitern; <code>KeyOnly</code> bleibt.
-- <code>loginHandler</code>: auf JSON-WebAuthn-Instanzen <code>allowLogin</code> vor <code>auther.Auth</code> prüfen; 429 bei Überschreitung.
-- Keine Änderung an JWT-/Session-Rotation.
+- Extend <code>userInfo</code> and <code>printToken</code> with <code>HasSecurityKeys</code>; <code>KeyOnly</code> remains.
+- <code>loginHandler</code>: on JSON WebAuthn instances, check <code>allowLogin</code> before <code>auther.Auth</code>; 429 when exceeded.
+- No change to JWT/session rotation.
 
 **<code>http/users.go</code>**
 
-- <code>authorizeUserChange</code> nutzt das angepasste <code>fresh</code>; <code>KeyOnly</code> bleibt die 403-Bedingung für Legacy.
-- <code>userPutHandler</code>: Passwortblock weiterhin für <code>targetUser.KeyOnly</code>; für Schlüssel-Konten mit Fallback ist eine Passwortänderung mit frischem Schlüssel-Proof möglich. Die UI nutzt dafür den dedizierten Endpunkt.
-- Keine Preisgabe von <code>HasSecurityKeys</code> über die User-API (nur im JWT für die eigene UI).
+- <code>authorizeUserChange</code> uses the adapted <code>fresh</code>; <code>KeyOnly</code> remains the 403 condition for legacy.
+- <code>userPutHandler</code>: password block continues for <code>targetUser.KeyOnly</code>; for key accounts with a fallback, a password change with a fresh key proof is possible. The UI uses the dedicated endpoint for this.
+- No disclosure of <code>HasSecurityKeys</code> via the user API (only in the JWT for the own UI).
 
 **<code>cmd/webauthn.go</code>**
 
-- <code>guardUserImport</code>: <code>u.KeyOnly</code> → <code>u.HasSecurityKeys</code>, damit Importe keine Schlüssel verwerfen.
-- <code>validateWebAuthnConfig</code>/<code>guardUserExport</code> bleiben (nutzen <code>Any()</code>).
+- <code>guardUserImport</code>: <code>u.KeyOnly</code> → <code>u.HasSecurityKeys</code> so that imports do not discard keys.
+- <code>validateWebAuthnConfig</code>/<code>guardUserExport</code> remain (use <code>Any()</code>).
 
 **<code>cmd/users_update.go</code>**
 
-- Passwortänderung für <code>KeyOnly</code> (Legacy) weiterhin ablehnen; für Schlüssel-Konten mit Fallback erlauben. Kein Schlüssel-Proof im CLI; das ist ein Admin-/Offline-Werkzeug.
+- Continue to reject a password change for <code>KeyOnly</code> (legacy); allow it for key accounts with a fallback. No key proof in the CLI; this is an admin/offline tool.
 
 **<code>cmd/users_recover_password.go</code>**
 
-- <code>if !u.KeyOnly</code> → <code>if !u.HasSecurityKeys</code>; Recovery gilt für jedes Konto mit Schlüsseln.
-- <code>recoverKeyAccount</code>: neues Passwort auch gegen den aktuellen Hash prüfen, nicht nur gegen <code>RetiredHash</code>; entfernt alle Schlüssel und setzt <code>PasswordFallback = false</code> (keine Schlüssel mehr).
+- <code>if !u.KeyOnly</code> → <code>if !u.HasSecurityKeys</code>; recovery applies to every account with keys.
+- <code>recoverKeyAccount</code>: also check the new password against the current hash, not only against <code>RetiredHash</code>; removes all keys and sets <code>PasswordFallback = false</code> (no keys left).
 
 ### 6.2 Frontend
 
@@ -450,59 +470,59 @@ Der Methoden-Endpunkt macht Schlüssel-Konten leichter auffindbar; ein Angreifer
 
 - <code>method(username): Promise&lt;"securityKey" | "password"&gt;</code>.
 - <code>startLogin(username, recaptcha): Promise&lt;Ceremony&lt;PublicKeyCredentialRequestOptionsJSON&gt;&gt;</code>.
-- <code>finishLogin(id, credential): Promise&lt;void&gt;</code> (Token parsen).
-- <code>login(username, recaptcha)</code> bleibt als Komfort-Wrapper für Start + Assertion + Finish.
+- <code>finishLogin(id, credential): Promise&lt;void&gt;</code> (parse token).
+- <code>login(username, recaptcha)</code> remains as a convenience wrapper for start + assertion + finish.
 - <code>setFallbackPassword(userId, newPassword, proof)</code>.
-- Fehler als <code>StatusError</code> mit Status; keine Vermischung von Start- und Finish-Fehlern.
+- Errors as <code>StatusError</code> with status; no mixing of start and finish errors.
 
-**<code>frontend/src/utils/loginFlow.ts</code> (neu)**
+**<code>frontend/src/utils/loginFlow.ts</code> (new)**
 
-- Reiner Zustandsautomat/Composable ohne DOM: <code>username</code>, <code>method</code>, <code>key</code>, <code>password</code>, <code>unsupported</code>, <code>error</code>, <code>pending</code>.
-- Übergänge und Invarianten (kein Passwort im Key-Zustand, Benutzername bleibt erhalten, Retry erzeugt neuen Pending-Zustand).
-- So testbar mit Vitest ohne <code>@vue/test-utils</code>.
+- Pure state machine/composable without DOM: <code>username</code>, <code>method</code>, <code>key</code>, <code>password</code>, <code>unsupported</code>, <code>error</code>, <code>pending</code>.
+- Transitions and invariants (no password in the key state, username preserved, retry creates a new pending state).
+- Thus testable with Vitest without <code>@vue/test-utils</code>.
 
 **<code>frontend/src/views/Login.vue</code>**
 
-- Auf den Zustandsautomaten umstellen; drei Stufen rendern.
-- Stufe 1: Benutzername, Captcha, „Weiter“; Signup-Link.
-- Stufe 2a: Schlüssel-Pending, Retry-Button, „Passwort verwenden“, Recovery-Hinweis; kein Passwortfeld im DOM.
-- Stufe 2b: Passwortfeld, Benutzername sichtbar, „Benutzername ändern“, Submit.
-- Signup: klassische Einzelansicht, kein Methoden-Check.
-- Captcha-Reset nach verbrauchtem Token; Redirect/Logout-Grund beibehalten.
-- Fokusmanagement und <code>role="alert"</code>/<code>aria-live</code>.
+- Switch to the state machine; render three steps.
+- Step 1: username, captcha, "Continue"; signup link.
+- Step 2a: key pending, retry button, "Use password", recovery hint; no password field in the DOM.
+- Step 2b: password field, username visible, "Change username", submit.
+- Signup: classic single view, no method check.
+- Captcha reset after a consumed token; keep redirect/logout reason.
+- Focus management and <code>role="alert"</code>/<code>aria-live</code>.
 
 **<code>frontend/src/types/user.d.ts</code>**
 
-- <code>hasSecurityKeys?: boolean</code>; Kommentar zu <code>keyOnly</code> (Legacy ohne Passwort).
+- <code>hasSecurityKeys?: boolean</code>; comment on <code>keyOnly</code> (legacy without password).
 
 **<code>frontend/src/components/settings/SecurityKeys.vue</code>**
 
-- <code>keyOnly</code> → <code>hasSecurityKeys</code> für die Frage „Schlüssel-Proof nötig?“.
-- Fallback-Passwort-Bereich: „Fallback-Passwort einrichten/ändern“ mit neuem Passwort + Bestätigung; ruft <code>verify("set-fallback-password", ...)</code> und <code>setFallbackPassword</code>; meldet danach ab.
-- „Zur Passwortanmeldung wechseln“ / „Schlüssel zurücksetzen“: bei Fallback kein neues Passwort nötig; bei Legacy weiterhin Passwort setzen.
-- Texte: „Das aktuelle Passwort bleibt als Fallback gültig“ statt „wird ungültig“.
+- <code>keyOnly</code> → <code>hasSecurityKeys</code> for the question "key proof required?".
+- Fallback password section: "Set up/change fallback password" with new password + confirmation; calls <code>verify("set-fallback-password", ...)</code> and <code>setFallbackPassword</code>; signs out afterwards.
+- "Switch to password sign-in" / "Reset keys": with a fallback no new password is needed; with legacy, still set a password.
+- Texts: "Your current password remains valid as a fallback" instead of "becomes invalid".
 
 **<code>frontend/src/views/settings/Profile.vue</code>**
 
-- Passwortformular für <code>hasSecurityKeys</code> ausblenden; stattdessen Link/Hinweis auf den Fallback-Bereich in den Sicherheitsschlüsseln. Normale Nutzer ohne Schlüssel behalten das Formular.
+- Hide the password form for <code>hasSecurityKeys</code>; instead link/hint to the fallback section in the security keys. Normal users without keys keep the form.
 
 **<code>frontend/src/views/settings/User.vue</code>**
 
-- Schlüsselverwaltung an <code>hasSecurityKeys</code> knüpfen.
-- Beim Entfernen des letzten Schlüssels neues Passwort nur für <code>keyOnly</code> (Legacy) verlangen; bei Fallback direkt entfernen.
-- Fallback-Status anzeigen („Passwort-Fallback eingerichtet“ / „kein Fallback“).
+- Tie key management to <code>hasSecurityKeys</code>.
+- When removing the last key, require a new password only for <code>keyOnly</code> (legacy); with a fallback, remove directly.
+- Show fallback status ("password fallback set up" / "no fallback").
 
 **<code>frontend/src/utils/auth.ts</code>**
 
-- Keine strukturelle Änderung; <code>login</code> bleibt für die Passwortstufe.
+- No structural change; <code>login</code> remains for the password step.
 
 **<code>frontend/src/utils/constants.ts</code>**
 
-- Keine Änderung; <code>securityKeysEnabled</code> bleibt der Bootstrap-Schalter.
+- No change; <code>securityKeysEnabled</code> remains the bootstrap switch.
 
 ### 6.3 i18n (en/de)
 
-Neu bzw. geändert in <code>frontend/src/i18n/en.json</code> und <code>de.json</code> (Fallback bleibt Englisch):
+New or changed in <code>frontend/src/i18n/en.json</code> and <code>de.json</code> (fallback remains English):
 
 - <code>login.continue</code>: „Continue“ / „Weiter“
 - <code>login.changeUsername</code>: „Change username“ / „Benutzername ändern“
@@ -523,128 +543,128 @@ Neu bzw. geändert in <code>frontend/src/i18n/en.json</code> und <code>de.json</
 - <code>securityKeys.fallbackActive</code>: „A fallback password is set.“ / „Ein Fallback-Passwort ist eingerichtet.“
 - <code>securityKeys.fallbackMissing</code>: „No fallback password is set for this account.“ / „Für dieses Konto ist noch kein Fallback-Passwort eingerichtet.“
 - <code>securityKeys.confirmFallback</code>: „Verify your security key to set the fallback password.“ / „Bestätige deinen Sicherheitsschlüssel, um das Fallback-Passwort zu setzen.“
-- <code>securityKeys.replacesPassword</code> ändern: „Your current password stays valid as a fallback. Use a strong, unique password.“ / „Dein aktuelles Passwort bleibt als Fallback gültig. Verwende ein starkes, einzigartiges Passwort.“
+- <code>securityKeys.replacesPassword</code> change: „Your current password stays valid as a fallback. Use a strong, unique password.“ / „Dein aktuelles Passwort bleibt als Fallback gültig. Verwende ein starkes, einzigartiges Passwort.“
 
 ### 6.4 Tests
 
 **Go**
 
 - <code>http/webauthn_test.go</code>:
-  - <code>TestWebAuthnLoginMethodLookup</code>: unbekannt → password; ohne Schlüssel → password; mit Schlüssel → securityKey; Legacy → securityKey.
-  - <code>TestWebAuthnLoginMethodDoesNotIssueChallenge</code>: Cache bleibt leer, keine Cookies, nur <code>method</code> im Body.
+  - <code>TestWebAuthnLoginMethodLookup</code>: unknown → password; no key → password; with key → securityKey; legacy → securityKey.
+  - <code>TestWebAuthnLoginMethodDoesNotIssueChallenge</code>: cache remains empty, no cookies, only <code>method</code> in the body.
   - <code>TestWebAuthnLoginMethodInputAndOrigin</code>: 400/403/404, <code>Cache-Control</code>.
-  - <code>TestWebAuthnLoginMethodRateLimit</code>: 429 nach Limit; unterschiedliche IPs getrennt.
-  - <code>TestWebAuthnLoginStartForFallbackAccount</code>: <code>KeyOnly=false</code>, <code>HasSecurityKeys=true</code> → Start 200.
-  - <code>TestWebAuthnPasswordFallbackLogin</code>: Passwort nach Enrollment 200; falsches Passwort 403.
-  - <code>TestWebAuthnLegacyKeyOnlyRejectsPassword</code>: Legacy 403.
-  - <code>TestWebAuthnSetFallbackPassword</code>: Proof nötig; Passwort gesetzt; Epoch erhöht; Login danach möglich; Schlüssel bleiben.
-  - <code>TestWebAuthnRemoveLastKeyWithFallback</code>: ohne neues Passwort 204; Legacy verlangt neues Passwort.
-  - <code>TestWebAuthnSensitiveOperationsRequireKeyProof</code>: Fallback-Passwort autorisiert keine Schlüssel-/Kontoänderung; Proof schon.
-- <code>auth/json_test.go</code>: <code>TestJSONAuthPasswordPolicy</code> für „Schlüssel + Fallback erlaubt“ und „Legacy KeyOnly abgelehnt“.
-- <code>http/auth_test.go</code>: <code>TestKeyEnrollmentRevokesSession</code> anpassen: Session wird weiterhin invalidiert; Passwort-Login mit altem Passwort ist bei Fallback wieder möglich; Legacy bleibt gesperrt.
-- <code>storage/bolt/user_security_test.go</code>: Enrollment behält Passwort, <code>PasswordFallback=true</code>, <code>HasSecurityKeys=true</code>, <code>KeyOnly=false</code>; Legacy-Hydration; letzter Schlüssel; Fallback setzen.
-- <code>cmd/webauthn_test.go</code>: Recovery für jedes Konto mit Schlüsseln; Import-/Export-Guards nutzen <code>HasSecurityKeys</code>.
+  - <code>TestWebAuthnLoginMethodRateLimit</code>: 429 after the limit; different IPs separated.
+  - <code>TestWebAuthnLoginStartForFallbackAccount</code>: <code>KeyOnly=false</code>, <code>HasSecurityKeys=true</code> → start 200.
+  - <code>TestWebAuthnPasswordFallbackLogin</code>: password after enrollment 200; wrong password 403.
+  - <code>TestWebAuthnLegacyKeyOnlyRejectsPassword</code>: legacy 403.
+  - <code>TestWebAuthnSetFallbackPassword</code>: proof required; password set; epoch incremented; login possible afterwards; keys remain.
+  - <code>TestWebAuthnRemoveLastKeyWithFallback</code>: 204 without a new password; legacy requires a new password.
+  - <code>TestWebAuthnSensitiveOperationsRequireKeyProof</code>: fallback password authorizes no key/account change; proof does.
+- <code>auth/json_test.go</code>: <code>TestJSONAuthPasswordPolicy</code> for "key + fallback allowed" and "legacy KeyOnly rejected".
+- <code>http/auth_test.go</code>: adapt <code>TestKeyEnrollmentRevokesSession</code>: the session is still invalidated; password login with the old password is possible again with a fallback; legacy remains locked.
+- <code>storage/bolt/user_security_test.go</code>: enrollment keeps the password, <code>PasswordFallback=true</code>, <code>HasSecurityKeys=true</code>, <code>KeyOnly=false</code>; legacy hydration; last key; set fallback.
+- <code>cmd/webauthn_test.go</code>: recovery for every account with keys; import/export guards use <code>HasSecurityKeys</code>.
 - Race: <code>go test -race ./http ./auth ./storage/bolt ./sessions</code>.
 
 **Frontend**
 
-- <code>frontend/src/api/__tests__/securityKeys.test.ts</code>: <code>method</code> URL/Body; <code>startLogin</code>/<code>finishLogin</code>; kein Token vor Finish; Fehlerstatus wird propagiert.
-- <code>frontend/src/utils/__tests__/loginFlow.test.ts</code>: Übergänge, kein Passwort im Key-Zustand, Benutzername bleibt, Retry, Methodenfehler, Unsupported.
-- <code>frontend/src/utils/webauthn.spec.ts</code> erweitern: Abbruch/Timeout, fehlende APIs, keine Finish-Aufrufe bei Abbruch.
-- Optional, falls <code>@vue/test-utils</code> bewusst ergänzt wird: <code>Login.spec.ts</code> mit gemockten APIs. Empfehlung: zuerst der reine Zustandsautomat, keine neue Testabhängigkeit.
+- <code>frontend/src/api/__tests__/securityKeys.test.ts</code>: <code>method</code> URL/body; <code>startLogin</code>/<code>finishLogin</code>; no token before finish; error status is propagated.
+- <code>frontend/src/utils/__tests__/loginFlow.test.ts</code>: transitions, no password in the key state, username preserved, retry, method error, unsupported.
+- Extend <code>frontend/src/utils/webauthn.spec.ts</code>: cancel/timeout, missing APIs, no finish calls on cancel.
+- Optional, if <code>@vue/test-utils</code> is deliberately added: <code>Login.spec.ts</code> with mocked APIs. Recommendation: the pure state machine first, no new test dependency.
 
-### 6.5 Doku
+### 6.5 Docs
 
-- <code>docs/authentication.md</code>: Abschnitt „Passwordless security keys“ umschreiben auf „Security-key-first login with password fallback“; Ablauf, Link, Konfiguration, Fallback, Legacy-Migration, Recovery, „old password stops working“ korrigieren.
-- <code>docs/deployment.md</code>: Recovery-Befehle und Fallback-Hinweis aktualisieren.
-- <code>docs/security-status.md</code>: Restrisiko Methoden-Enumeration und Fallback-Abschwächung ergänzen; Release-Gate unverändert.
-- <code>docs/superpowers/specs/2026-11-26-webauthn-login-design.md</code>: Kopfnotiz „Superseded in part“ mit Verweis auf die neue Entscheidung; die historische Aussage „no password-only fallback“ nicht löschen, sondern als abgelöst markieren.
-- Neue Spec <code>docs/superpowers/specs/2026-12-01-security-key-first-login-design.md</code> mit Entscheidungen, API, Threat Model, Legacy-Migration.
-- Neuer Implementierungsplan <code>docs/superpowers/plans/2026-12-01-security-key-first-login.md</code> (dieser Plan, bei Umsetzung).
-- <code>CHANGELOG.md</code>: Eintrag unter „Unreleased“.
-- CLI-Doku nur anpassen, wenn sich Hilfetexte ändern; <code>users recover-password</code> bleibt inhaltlich gleich.
+- <code>docs/authentication.md</code>: rewrite the "Passwordless security keys" section as "Security-key-first login with password fallback"; fix the flow, link, configuration, fallback, legacy migration, recovery, "old password stops working".
+- <code>docs/deployment.md</code>: update recovery commands and the fallback hint.
+- <code>docs/security-status.md</code>: add the residual risk of method enumeration and the fallback weakening; release gate unchanged.
+- <code>docs/superpowers/specs/2026-11-26-webauthn-login-design.md</code>: header note "Superseded in part" with a reference to the new decision; do not delete the historical statement "no password-only fallback" but mark it as superseded.
+- New spec <code>docs/superpowers/specs/2026-12-01-security-key-first-login-design.md</code> with decisions, API, threat model, legacy migration.
+- New implementation plan <code>docs/superpowers/plans/2026-12-01-security-key-first-login.md</code> (this plan, during implementation).
+- <code>CHANGELOG.md</code>: entry under "Unreleased".
+- Adjust CLI docs only if help texts change; <code>users recover-password</code> remains materially the same.
 
-## 7. Alternativen
+## 7. Alternatives
 
-### 7.1 loginStart direkt als Check verwenden
+### 7.1 Using loginStart directly as a check
 
-Man könnte auf den neuen Endpunkt verzichten und nach der Benutzername-Eingabe direkt <code>login/start</code> aufrufen:
+One could do without the new endpoint and call <code>login/start</code> directly after entering the username:
 
-- 200 → Schlüssel-Flow startet.
-- 403 → Passwortstufe.
+- 200 → key flow starts.
+- 403 → password step.
 
-Vorteile: kein neuer Endpunkt, keine neue Oracle-Fläche, eine Anfrage weniger. Nachteile:
+Advantages: no new endpoint, no new oracle surface, one request fewer. Disadvantages:
 
-- Bei aktivem Captcha wird der einmalige Token durch den fehlgeschlagenen Start verbraucht; die Passwortanmeldung scheitert danach. Eine Umstellung der Prüfreihenfolge erzeugt ein Timing-/Oracle-Problem.
-- 403 vermischt „kein Schlüssel“, „unbekannt“, „Captcha ungültig“, „Origin falsch“ und „Rate-Limit“; die UI kann nicht sauber reagieren.
-- Für Passwort-Konten wird bei jedem Login eine sinnlose Challenge-Pfad-Anfrage erzeugt und im Fehlerlog als 403 geführt.
-- Kein getrenntes Rate-Limit für Lookups.
+- With active captcha, the single-use token is consumed by the failed start; password sign-in then fails. Changing the check order creates a timing/oracle problem.
+- 403 conflates "no key", "unknown", "invalid captcha", "wrong origin" and "rate limit"; the UI cannot react cleanly.
+- For password accounts, every login produces a pointless challenge-path request and is recorded in the error log as 403.
+- No separate rate limit for lookups.
 
-Deshalb wird der neue Endpunkt empfohlen. Wenn die Oracle-Fläche absolut minimiert werden soll, ist die bessere Alternative nicht „loginStart als Check“, sondern Passkeys/Conditional UI (7.2).
+The new endpoint is therefore recommended. If the oracle surface must be minimized absolutely, the better alternative is not "loginStart as a check" but passkeys/Conditional UI (7.2).
 
-### 7.2 Passkeys mit Autofill/Conditional UI (später)
+### 7.2 Passkeys with autofill/Conditional UI (later)
 
-Das ist die moderne, benutzername-lose Variante:
+This is the modern, username-less variant:
 
-- Registrierung mit <code>residentKey: required</code> (discoverable credential) und einem stabilen User-Handle.
-- Login mit <code>navigator.credentials.get({ publicKey: { challenge, rpId, userVerification }, mediation: "conditional" })</code>; der Browser bietet Passkeys im Autofill an. <code>allowCredentials</code> bleibt leer.
-- Der Server braucht einen Index Credential-ID → Benutzer, weil kein Benutzername mehr gesendet wird.
-- Vorteile: kein Methoden-Lookup, kein Enrollment-Oracle, bessere UX, phishing-resistenter.
-- Kosten: bestehende nicht-discoverable Schlüssel können nicht für Username-less Login verwendet werden und müssen neu registriert werden; neue Persistenz/Index; Conditional-UI-/Browser-Support; Datenschutz des User-Handles; Fallback- und Recovery-UI müssen trotzdem bleiben.
+- Registration with <code>residentKey: required</code> (discoverable credential) and a stable user handle.
+- Login with <code>navigator.credentials.get({ publicKey: { challenge, rpId, userVerification }, mediation: "conditional" })</code>; the browser offers passkeys in autofill. <code>allowCredentials</code> remains empty.
+- The server needs an index credential ID → user because no username is sent anymore.
+- Advantages: no method lookup, no enrollment oracle, better UX, phishing-resistant.
+- Costs: existing non-discoverable keys cannot be used for username-less login and must be registered anew; new persistence/index; Conditional UI/browser support; privacy of the user handle; fallback and recovery UI must remain anyway.
 
-Entscheidung: **nicht jetzt**. Der aktuelle Plan bleibt bei <code>residentKey: discouraged</code> und Benutzername-first. Die neue Methoden-API ist so geschnitten, dass ein späterer Passkey-Flow den Endpunkt ablösen kann, ohne die Kontologik erneut zu ändern.
+Decision: **not now**. The current plan remains with <code>residentKey: discouraged</code> and username-first. The new method API is cut so that a later passkey flow can replace the endpoint without changing the account logic again.
 
-### 7.3 Schlüssel-only ohne Passwort-Fallback beibehalten
+### 7.3 Keep key-only without a password fallback
 
-Das wäre die heutige Architektur und die sicherste Variante gegen Passwort-Leaks. Sie ist durch Entscheidung 1 abgelehnt. Der Preis wäre: verlorener Schlüssel = Aussperrung bis Admin/CLI, und der gewünschte Link „Passwort verwenden“ wäre eine Lüge. Nicht umsetzen.
+That would be today's architecture and the safest variant against password leaks. It is rejected by decision 1. The price would be: lost key = lockout until admin/CLI, and the desired link "Use password" would be a lie. Do not implement.
 
-### 7.4 Passwort + Schlüssel als echte Zwei-Faktor-Anmeldung
+### 7.4 Password + key as real two-factor login
 
-Das wäre eine andere Produktentscheidung: immer Passwort **und** Schlüssel. Sie ist nicht gewünscht (der Nutzer will keine Passworteingabe sehen) und würde den Login verlangsamen. Nicht Teil dieses Plans.
+That would be a different product decision: always password **and** key. It is not desired (the user does not want to see password input) and would slow down login. Not part of this plan.
 
-## 8. Offene Entscheidungen (kurz, mit Empfehlung)
+## 8. Open decisions (brief, with recommendation)
 
-Die beiden Nutzerentscheidungen sind gesetzt. Für die Umsetzung bleiben diese Punkte:
+The two user decisions are settled. These points remain for implementation:
 
-1. **Legacy-Migration:** Kein automatisches Wiederbeleben des alten Passworts aus <code>RetiredHash</code>. Bestehende Key-Only-Konten richten nach einer erfolgreichen Schlüsselanmeldung ein neues Fallback-Passwort ein (oder ein Admin/CLI setzt es). **Empfehlung: so umsetzen.** Automatisches Wiederbeleben würde dokumentierte „old password stops working“-Zusagen brechen und möglicherweise kompromittierte Altpasswörter reaktivieren.
-2. **API-Form:** <code>POST /api/webauthn/login/method</code> mit <code>{"method":"securityKey"|"password"}</code>. **Empfehlung: so umsetzen.** Klar, testbar, getrennt von der Challenge.
-3. **Rate-Limits:** 10/Minute IP + 20/Minute Benutzername für den Methoden-Check; 10/Minute IP + 20/Minute Benutzername für Passwort-Login auf WebAuthn-Instanzen; 8 offene Login-Challenges pro Konto. **Empfehlung: so umsetzen**, Werte nach Lasttest justierbar.
-4. **Captcha auf dem Methoden-Check:** Nicht serverseitig verbrauchen; die UI verlangt es vor Stufe 1, wenn konfiguriert; Schutz über Rate-Limits. **Empfehlung: so umsetzen.** Ein Verbrauch würde die folgende Passwortanmeldung brechen.
+1. **Legacy migration:** No automatic revival of the old password from <code>RetiredHash</code>. Existing key-only accounts set up a new fallback password after a successful key sign-in (or an admin/CLI sets it). **Recommendation: implement it this way.** Automatic revival would break documented "old password stops working" commitments and possibly reactivate compromised old passwords.
+2. **API shape:** <code>POST /api/webauthn/login/method</code> with <code>{"method":"securityKey"|"password"}</code>. **Recommendation: implement it this way.** Clear, testable, separate from the challenge.
+3. **Rate limits:** 10/minute IP + 20/minute username for the method check; 10/minute IP + 20/minute username for password login on WebAuthn instances; 8 open login challenges per account. **Recommendation: implement it this way**, values adjustable after a load test.
+4. **Captcha on the method check:** Do not consume it server-side; the UI requests it before step 1 when configured; protection via rate limits. **Recommendation: implement it this way.** Consuming it would break the following password sign-in.
 
-## 9. Umsetzungsreihenfolge (klein und testbar)
+## 9. Implementation order (small and testable)
 
-1. **Kontomodell und Persistenz**
-   <code>users/users.go</code>, <code>users/security_keys.go</code>, <code>storage/bolt/users.go</code>, <code>storage/bolt/user_security.go</code>; Tests <code>storage/bolt/user_security_test.go</code> und <code>auth/json_test.go</code> zuerst rot, dann grün. Commit: <code>feat(auth): keep password as fallback for security-key accounts</code>.
+1. **Account model and persistence**
+   <code>users/users.go</code>, <code>users/security_keys.go</code>, <code>storage/bolt/users.go</code>, <code>storage/bolt/user_security.go</code>; tests <code>storage/bolt/user_security_test.go</code> and <code>auth/json_test.go</code> red first, then green. Commit: <code>feat(auth): keep password as fallback for security-key accounts</code>.
 
-2. **Auth- und Schritt-Up-Pfade**
-   <code>http/webauthn.go</code> (<code>loginStart</code>, <code>assertion</code>, <code>verifyStart</code>, <code>fresh</code>, <code>registerStart</code>, <code>remove</code>), <code>http/users.go</code>, <code>http/auth.go</code>; Tests <code>TestWebAuthnLoginStartForFallbackAccount</code>, <code>TestWebAuthnSensitiveOperationsRequireKeyProof</code>, <code>TestWebAuthnRemoveLastKeyWithFallback</code>, <code>TestKeyEnrollmentRevokesSession</code>. Commit: <code>feat(auth): allow key-first accounts to keep a fallback password</code>.
+2. **Auth and step-up paths**
+   <code>http/webauthn.go</code> (<code>loginStart</code>, <code>assertion</code>, <code>verifyStart</code>, <code>fresh</code>, <code>registerStart</code>, <code>remove</code>), <code>http/users.go</code>, <code>http/auth.go</code>; tests <code>TestWebAuthnLoginStartForFallbackAccount</code>, <code>TestWebAuthnSensitiveOperationsRequireKeyProof</code>, <code>TestWebAuthnRemoveLastKeyWithFallback</code>, <code>TestKeyEnrollmentRevokesSession</code>. Commit: <code>feat(auth): allow key-first accounts to keep a fallback password</code>.
 
-3. **Fallback-Passwort-Endpunkt**
-   <code>http/webauthn.go:setFallbackPassword</code>, Route in <code>http/http.go</code>, Aktion <code>set-fallback-password</code>; Test <code>TestWebAuthnSetFallbackPassword</code>. Commit: <code>feat(auth): set fallback passwords with a fresh key proof</code>.
+3. **Fallback password endpoint**
+   <code>http/webauthn.go:setFallbackPassword</code>, route in <code>http/http.go</code>, action <code>set-fallback-password</code>; test <code>TestWebAuthnSetFallbackPassword</code>. Commit: <code>feat(auth): set fallback passwords with a fresh key proof</code>.
 
-4. **Methoden-Endpunkt und Limits**
-   <code>http/webauthn.go:loginMethod</code>, <code>http/webauthn_challenges.go:allowLookup/allowLogin</code>, Route; Tests <code>TestWebAuthnLoginMethod*</code>. Commit: <code>feat(auth): expose a rate-limited login method lookup</code>.
+4. **Method endpoint and limits**
+   <code>http/webauthn.go:loginMethod</code>, <code>http/webauthn_challenges.go:allowLookup/allowLogin</code>, route; tests <code>TestWebAuthnLoginMethod*</code>. Commit: <code>feat(auth): expose a rate-limited login method lookup</code>.
 
-5. **Frontend-API, Zustandsautomat und Login**
-   <code>frontend/src/api/securityKeys.ts</code>, <code>frontend/src/utils/loginFlow.ts</code>, <code>frontend/src/views/Login.vue</code>, <code>frontend/src/types/user.d.ts</code>, i18n; Tests <code>securityKeys.test.ts</code>, <code>loginFlow.test.ts</code>, <code>webauthn.spec.ts</code>. Commit: <code>feat(frontend): sign in with a security key first</code>.
+5. **Frontend API, state machine and login**
+   <code>frontend/src/api/securityKeys.ts</code>, <code>frontend/src/utils/loginFlow.ts</code>, <code>frontend/src/views/Login.vue</code>, <code>frontend/src/types/user.d.ts</code>, i18n; tests <code>securityKeys.test.ts</code>, <code>loginFlow.test.ts</code>, <code>webauthn.spec.ts</code>. Commit: <code>feat(frontend): sign in with a security key first</code>.
 
-6. **Einstellungen, Admin und CLI**
-   <code>SecurityKeys.vue</code>, <code>Profile.vue</code>, <code>User.vue</code>, <code>cmd/webauthn.go</code>, <code>cmd/users_update.go</code>, <code>cmd/users_recover_password.go</code>; Tests ergänzen. Commit: <code>feat(settings): manage fallback passwords and key-only legacy accounts</code>.
+6. **Settings, admin and CLI**
+   <code>SecurityKeys.vue</code>, <code>Profile.vue</code>, <code>User.vue</code>, <code>cmd/webauthn.go</code>, <code>cmd/users_update.go</code>, <code>cmd/users_recover_password.go</code>; add tests. Commit: <code>feat(settings): manage fallback passwords and key-only legacy accounts</code>.
 
-7. **Doku, E2E, Release-Gate**
-   <code>docs/authentication.md</code>, <code>docs/deployment.md</code>, <code>docs/security-status.md</code>, Spec/Plan, <code>tests/e2e/security_key.py</code>; vollständige Checks. Commit: <code>docs(auth): document security-key-first login and recovery</code>.
+7. **Docs, E2E, release gate**
+   <code>docs/authentication.md</code>, <code>docs/deployment.md</code>, <code>docs/security-status.md</code>, spec/plan, <code>tests/e2e/security_key.py</code>; full checks. Commit: <code>docs(auth): document security-key-first login and recovery</code>.
 
-## 10. Abnahmekriterien
+## 10. Acceptance criteria
 
 - Go: <code>go build ./...</code>, <code>go vet ./...</code>, <code>go test ./...</code>, <code>go test -race ./http ./auth ./storage/bolt ./sessions</code>.
 - Frontend: <code>pnpm test</code>, <code>pnpm run typecheck</code>, <code>pnpm run lint</code>, <code>pnpm run build</code>.
-- E2E mit virtuellem FIDO2-Authenticator:
-  - Benutzername → Schlüsselstufe, **kein Passwortfeld im DOM**.
-  - Schlüssel-Login erfolgreich; Abbruch zeigt Retry + „Passwort verwenden“.
-  - „Passwort verwenden“ öffnet die Passwortstufe; Fallback-Passwort funktioniert für ein Konto mit Fallback.
-  - Legacy-Konto ohne Fallback zeigt die spezifische Meldung, nicht „wrong credentials“.
-  - Browser ohne WebAuthn zeigt die Unsupported-Meldung plus Passwort-Link.
-  - Signup bleibt unverändert; Captcha wird nicht doppelt verbraucht.
-  - Redirect nach Login und Logout-Grund bleiben erhalten.
-- Doku beschreibt den neuen Flow, die Fallback-Entscheidung, die Legacy-Migration und die Recovery-Wege.
-- Kein Passwort, kein Proof, kein Schlüsselmaterial in Logs, JWTs oder generischen User-Payloads.
+- E2E with a virtual FIDO2 authenticator:
+  - Username → key step, **no password field in the DOM**.
+  - Key login successful; cancellation shows retry + "Use password".
+  - "Use password" opens the password step; fallback password works for an account with a fallback.
+  - Legacy account without fallback shows the specific message, not "wrong credentials".
+  - Browser without WebAuthn shows the unsupported message plus the password link.
+  - Signup remains unchanged; captcha is not consumed twice.
+  - Redirect after login and logout reason are preserved.
+- Docs describe the new flow, the fallback decision, the legacy migration and the recovery paths.
+- No password, no proof, no key material in logs, JWTs or generic user payloads.
