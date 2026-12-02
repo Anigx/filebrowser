@@ -1,3 +1,5 @@
+//go:build exec_sandbox
+
 package fbhttp
 
 import (

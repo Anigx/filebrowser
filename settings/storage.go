@@ -92,6 +92,9 @@ func prepareSettings(set *Settings) error {
 	if err := set.ExecutionSandbox.Validate(); err != nil {
 		return err
 	}
+	if err := validateExecutionSettings(set); err != nil {
+		return err
+	}
 
 	if set.Defaults.Locale == "" {
 		set.Defaults.Locale = "en"
@@ -138,5 +141,8 @@ func (s *Storage) GetServer() (*Server, error) {
 // SaveServer wraps StorageBackend.SaveServer and adds some verification.
 func (s *Storage) SaveServer(ser *Server) error {
 	ser.Clean()
+	if err := validateExecutionServer(ser); err != nil {
+		return err
+	}
 	return s.back.SaveServer(ser)
 }

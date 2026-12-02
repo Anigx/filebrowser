@@ -13,6 +13,7 @@ import (
 
 	"github.com/filebrowser/filebrowser/v2/auth"
 	fberrors "github.com/filebrowser/filebrowser/v2/errors"
+	"github.com/filebrowser/filebrowser/v2/execgate"
 	"github.com/filebrowser/filebrowser/v2/settings"
 )
 
@@ -155,6 +156,9 @@ func getJSONAuth(flags *pflag.FlagSet, defaultAuther map[string]interface{}) (au
 }
 
 func getHookAuth(flags *pflag.FlagSet, defaultAuther map[string]interface{}) (auth.Auther, error) {
+	if !execgate.Available {
+		return nil, execgate.ErrUnavailable
+	}
 	command, err := flags.GetString("auth.command")
 	if err != nil {
 		return nil, err

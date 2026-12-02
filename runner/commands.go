@@ -1,3 +1,5 @@
+//go:build exec_sandbox
+
 // Copyright 2015 Light Code Labs, LLC
 //
 // Licensed under the Apache License, Version 2.0 (the "License");

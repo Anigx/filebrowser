@@ -24,6 +24,7 @@ import (
 
 	"github.com/filebrowser/filebrowser/v2/auth"
 	"github.com/filebrowser/filebrowser/v2/diskcache"
+	"github.com/filebrowser/filebrowser/v2/execgate"
 	"github.com/filebrowser/filebrowser/v2/frontend"
 	fbhttp "github.com/filebrowser/filebrowser/v2/http"
 	"github.com/filebrowser/filebrowser/v2/img"
@@ -377,6 +378,10 @@ func getServerSettings(v *viper.Viper, st *storage.Storage) (*settings.Server, e
 	// Do not use saved Socket if address was manually set.
 	if isAddrSet && server.Socket != "" {
 		server.Socket = ""
+	}
+
+	if server.EnableExec && !execgate.Available {
+		return nil, fmt.Errorf("command execution is not compiled into this build; rebuild with -tags exec_sandbox or set --disable-exec=true")
 	}
 
 	if server.EnableExec {

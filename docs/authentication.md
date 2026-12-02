@@ -136,6 +136,13 @@ The Hook Authentication method in FileBrowser allows developers to delegate user
 
 The hook’s output controls user permissions, scope, locale, and other attributes, making it a powerful and extensible authentication mechanism.
 
+> [!IMPORTANT]
+>
+> Hook authentication is only available in a binary built with
+> `-tags exec_sandbox`. The standard build rejects the configuration and denies
+> hook-authenticated logins with a build-level error. See
+> [`command-execution.md`](command-execution.md#build-time-gate).
+
 > [!WARNING]
 >
 > The submitted username and password are attacker-controlled and are handed to your hook command as the `USERNAME` and `PASSWORD` environment variables. File Browser runs the command directly, without a shell, so the values themselves are inert. However, your script must treat them as untrusted: always quote them (`"$USERNAME"`, `"$PASSWORD"`) and never pass them unquoted to a shell, `eval`, `bash -c`, command substitution, or backticks. A hook script that shell-evaluates these values turns any login request into remote code execution.

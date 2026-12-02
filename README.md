@@ -33,9 +33,13 @@ For deployment:
 
 - **Do not expose File Browser directly to the internet.** Use a separate TLS
   proxy with its own authentication and configure trusted proxy IPs explicitly.
-- **Keep commands, event hooks, and authentication hooks disabled.** The
-  supplied hardened image has no execution sandbox launcher and fails closed.
-  See [`docs/command-execution.md`](docs/command-execution.md).
+- **Do not execute commands or hooks unless you build for it deliberately.**
+  The standard build and the supplied hardened image contain no command, event
+  hook, or authentication hook runner; the related endpoints and settings are
+  rejected at the build boundary. Execution exists only in an explicit
+  `-tags exec_sandbox` build, which delegates scope and process isolation to a
+  separately reviewed external launcher. See
+  [`docs/command-execution.md`](docs/command-execution.md).
 - **Run it unprivileged in the supplied hardened Compose profile**, mounting only
   the directory intended for service. See [`docs/deployment.md`](docs/deployment.md).
 - **Record the source commit, immutable image ID, architecture, and exact unit,
