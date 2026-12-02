@@ -99,10 +99,16 @@ func (s userSecurityBackend) FindByHandle(handle []byte) (userID uint, ok bool, 
 			if err := json.Unmarshal(raw, &state); err != nil {
 				return err
 			}
-			if len(state.Keys) == 0 || !bytes.Equal(state.Handle, handle) {
+			id := uint(binary.BigEndian.Uint64(rawID))
+			// A stored deterministic handle can be derived by anyone from the
+			// account ID, so it is never a valid match even when it is stored.
+			// The derivation only recognizes such a state; it never resolves
+			// the account from the handle.
+			if len(state.Keys) == 0 || users.IsLegacySecurityHandle(id, state.Handle) ||
+				!bytes.Equal(state.Handle, handle) {
 				continue
 			}
-			userID, ok = uint(binary.BigEndian.Uint64(rawID)), true
+			userID, ok = id, true
 		}
 		return nil
 	})
@@ -174,11 +180,11 @@ func (s userSecurityBackend) change(id uint, epoch uint64, approval *users.Write
 			}
 		}
 		if len(state.Keys) != 0 {
-			// Keep an existing handle so credentials registered earlier stay
-			// resolvable. A state without a handle (for example legacy data)
-			// gets a fresh random one; missing handles are never derived from
-			// the account ID.
-			if !users.ValidSecurityHandle(state.Handle) {
+			// Keep a valid random handle so credentials registered earlier stay
+			// resolvable. A missing handle or one derived by an earlier release
+			// gets a fresh random one; handles are never derived from the
+			// account ID.
+			if !users.AcceptsStoredSecurityHandle(id, state.Handle) {
 				handle, err := users.NewSecurityHandle()
 				if err != nil {
 					return err

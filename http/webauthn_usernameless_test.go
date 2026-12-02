@@ -11,24 +11,40 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"testing/fstest"
 
+	"github.com/asdine/storm/v3"
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/protocol/webauthncbor"
 	"github.com/go-webauthn/webauthn/protocol/webauthncose"
 	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/stretchr/testify/require"
+	bbolt "go.etcd.io/bbolt"
 
 	"github.com/filebrowser/filebrowser/v2/auth"
 	"github.com/filebrowser/filebrowser/v2/settings"
 	"github.com/filebrowser/filebrowser/v2/storage"
+	"github.com/filebrowser/filebrowser/v2/storage/bolt"
 	"github.com/filebrowser/filebrowser/v2/users"
 )
 
 func webauthnTestHandler(t *testing.T) (http.Handler, *storage.Storage, *settings.Settings, *settings.Server) {
 	t.Helper()
-	st := sessionTestStorage(t, []byte("test-webauthn-session"))
+	handler, st, set, server, _ := webauthnTestHandlerWithDB(t)
+	return handler, st, set, server
+}
+
+func webauthnTestHandlerWithDB(t *testing.T) (http.Handler, *storage.Storage, *settings.Settings, *settings.Server, *storm.DB) {
+	t.Helper()
+	db, err := storm.Open(filepath.Join(t.TempDir(), "db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	st, err := bolt.NewStorage(db)
+	require.NoError(t, err)
+	require.NoError(t, st.Settings.Save(&settings.Settings{Key: []byte("test-webauthn-session")}))
+	require.NoError(t, st.Users.Save(&users.User{Username: "session-user", Password: "pw"}))
 	set := &settings.Settings{
 		AuthMethod: auth.MethodJSONAuth, Key: []byte("test-webauthn-session"),
 		WebAuthnOrigin: "http://localhost:8000", MinimumPasswordLength: 8,
@@ -38,7 +54,7 @@ func webauthnTestHandler(t *testing.T) (http.Handler, *storage.Storage, *setting
 	server := &settings.Server{Root: t.TempDir()}
 	handler, err := NewHandler(nil, nil, nil, st, server, fstest.MapFS{})
 	require.NoError(t, err)
-	return handler, st, set, server
+	return handler, st, set, server, db
 }
 
 func webauthnTestCall(handler http.Handler, path, origin, peer string, payload any) *httptest.ResponseRecorder {
@@ -127,6 +143,16 @@ func newTestHandle(t *testing.T) []byte {
 	t.Helper()
 	handle, err := users.NewSecurityHandle()
 	require.NoError(t, err)
+	return handle
+}
+
+// legacySecurityHandle reproduces the deterministic handle of the
+// intermediate release, which derived it from the account ID.
+func legacySecurityHandle(id uint) []byte {
+	handle := make([]byte, users.SecurityHandleSize)
+	binary.BigEndian.PutUint64(handle, uint64(id))
+	sum := sha256.Sum256(append([]byte("filebrowser:webauthn:handle:"), handle[:8]...))
+	copy(handle[8:], sum[:users.SecurityHandleSize-8])
 	return handle
 }
 
@@ -225,9 +251,7 @@ func TestWebAuthnUsernamelessLoginRejectsWrongOrMissingUserHandle(t *testing.T) 
 	require.NoError(t, err)
 	bobAuth := newTestAuthenticator(t, []byte("bob-credential"), newTestHandle(t))
 	enrollTestAuthenticator(t, st, bob, bobAuth)
-	legacyHandle := make([]byte, 32)
-	binary.BigEndian.PutUint64(legacyHandle, uint64(alice.ID))
-	copy(legacyHandle[8:], bytes.Repeat([]byte{0x5a}, 24))
+	legacyHandle := legacySecurityHandle(alice.ID)
 	require.NotEqual(t, aliceAuth.handle, bobAuth.handle, "each account needs its own handle")
 	require.NotEqual(t, legacyHandle, aliceAuth.handle, "the handle must not encode the account ID")
 
@@ -248,6 +272,68 @@ func TestWebAuthnUsernamelessLoginRejectsWrongOrMissingUserHandle(t *testing.T) 
 			require.Equal(t, "403 Forbidden\n", finish.Body.String())
 		})
 	}
+}
+
+func TestWebAuthnUsernamelessLoginRejectsStoredLegacyDerivedHandle(t *testing.T) {
+	handler, st, set, _, db := webauthnTestHandlerWithDB(t)
+	account, err := st.Users.Get("", false, uint(1))
+	require.NoError(t, err)
+	authenticator := newTestAuthenticator(t, []byte("legacy-resident-credential"), newTestHandle(t))
+	enrollTestAuthenticator(t, st, account, authenticator)
+
+	// Persist the state an intermediate release left behind: the deterministic
+	// handle with enrolled keys. Change would heal it, so seed the bucket.
+	state, err := st.SecurityKeys.Get(account.ID)
+	require.NoError(t, err)
+	legacy := legacySecurityHandle(account.ID)
+	require.True(t, users.ValidSecurityHandle(legacy))
+	require.True(t, users.IsLegacySecurityHandle(account.ID, legacy))
+	state.Handle = legacy
+	encoded, err := json.Marshal(state)
+	require.NoError(t, err)
+	require.NoError(t, db.Bolt.Update(func(tx *bbolt.Tx) error {
+		bucket, err := tx.CreateBucketIfNotExists([]byte("user_security"))
+		if err != nil {
+			return err
+		}
+		return bucket.Put(binary.BigEndian.AppendUint64(nil, uint64(account.ID)), encoded)
+	}))
+	stored, err := st.SecurityKeys.Get(account.ID)
+	require.NoError(t, err)
+	require.Equal(t, legacy, stored.Handle)
+	require.Equal(t, state.Epoch, stored.Epoch)
+	require.NotEmpty(t, stored.Keys)
+
+	_, ok, err := st.SecurityKeys.FindByHandle(legacy)
+	require.NoError(t, err)
+	require.False(t, ok)
+
+	login := func(t *testing.T, handle []byte) *httptest.ResponseRecorder {
+		start := webauthnTestCall(handler, "start", set.WebAuthnOrigin, "192.0.2.24:123", map[string]string{})
+		id, challenge := loginStartJSON(t, start)
+		assertion := authenticator.assertion(t, challenge, set.WebAuthnOrigin, handle)
+		return webauthnTestCall(handler, "finish", set.WebAuthnOrigin, "192.0.2.24:123", map[string]any{
+			"id": id, "credential": assertion,
+		})
+	}
+	finish := login(t, legacy)
+	require.Equal(t, http.StatusForbidden, finish.Code, finish.Body.String())
+
+	require.NoError(t, st.SecurityKeys.Change(account.ID, stored.Epoch, func(*users.User, *users.SecurityState) error {
+		return nil
+	}))
+	healed, err := st.SecurityKeys.Get(account.ID)
+	require.NoError(t, err)
+	require.NotEqual(t, legacy, healed.Handle)
+	require.True(t, users.ValidSecurityHandle(healed.Handle))
+	require.False(t, users.IsLegacySecurityHandle(account.ID, healed.Handle))
+	owner, ok, err := st.SecurityKeys.FindByHandle(healed.Handle)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, account.ID, owner)
+
+	finish = login(t, healed.Handle)
+	require.Equal(t, http.StatusOK, finish.Code, finish.Body.String())
 }
 
 func TestWebAuthnLoginFinishFailuresAreUniform(t *testing.T) {

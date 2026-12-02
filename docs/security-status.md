@@ -141,8 +141,16 @@ misleading.
   leak through timing. The extra signature work for a known account therefore
   does not allow enumeration of accounts with keys, because an attacker cannot
   guess a valid handle. An unauthenticated caller can still estimate the total
-  number of stored security states from the scan cost. Legacy or missing handles
-  never match and are rejected with the same `403` response.
+  number of stored security states from the scan cost. A missing handle never
+  matches. A stored handle that equals the deterministic value an earlier
+  release derived from its own account ID also never matches: the lookup
+  recognizes that value only to skip the state and never resolves an account
+  from a derived handle. The next write to such an account (registration or an
+  epoch-changing change) replaces that stored handle with a fresh random one.
+  Credentials registered while the deterministic handle was stored cannot be
+  used for usernameless sign-in; affected users register a new key via the
+  documented [recovery for key-only accounts](authentication.md#recovery-for-key-only-accounts).
+  All of these cases return the same `403` response.
 - Server-side enforcement of discoverability is not possible: a client or
   authenticator that ignores `residentKey: required` can register a credential
   that the server accepts but that never appears for usernameless sign-in.

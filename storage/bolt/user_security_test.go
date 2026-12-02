@@ -199,6 +199,54 @@ func legacySecurityHandle(id uint) []byte {
 	return handle
 }
 
+func TestStoredLegacyDerivedHandleNeverResolvesAndIsReplacedOnWrite(t *testing.T) {
+	db, err := storm.Open(filepath.Join(t.TempDir(), "db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	st, err := NewStorage(db)
+	require.NoError(t, err)
+
+	account := &users.User{Username: "legacy-handle", Password: "hash"}
+	require.NoError(t, st.Users.Save(account))
+	legacy := legacySecurityHandle(account.ID)
+	require.True(t, users.ValidSecurityHandle(legacy))
+	require.True(t, users.IsLegacySecurityHandle(account.ID, legacy))
+
+	// Persist the state an intermediate release left behind: a deterministic
+	// handle with enrolled keys. Writing through Change would already heal it,
+	// so seed the bucket directly.
+	require.NoError(t, db.Bolt.Update(func(tx *bolt.Tx) error {
+		return writeUserSecurity(tx, account.ID, users.SecurityState{
+			Handle: legacy,
+			Keys: []users.SecurityKey{{
+				Credential: webauthn.Credential{ID: []byte("legacy-credential"), PublicKey: []byte("pub")},
+			}},
+		})
+	}))
+
+	_, ok, err := st.SecurityKeys.FindByHandle(legacy)
+	require.NoError(t, err)
+	require.False(t, ok, "a stored handle derived from the account ID must not resolve")
+
+	require.NoError(t, st.SecurityKeys.Change(account.ID, 0, func(*users.User, *users.SecurityState) error {
+		return nil
+	}))
+	healed, err := st.SecurityKeys.Get(account.ID)
+	require.NoError(t, err)
+	require.Len(t, healed.Keys, 1)
+	require.NotEqual(t, legacy, healed.Handle)
+	require.True(t, users.ValidSecurityHandle(healed.Handle))
+	require.False(t, users.IsLegacySecurityHandle(account.ID, healed.Handle))
+
+	owner, ok, err := st.SecurityKeys.FindByHandle(healed.Handle)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, account.ID, owner)
+	_, ok, err = st.SecurityKeys.FindByHandle(legacy)
+	require.NoError(t, err)
+	require.False(t, ok)
+}
+
 func TestSecurityHandlesAreRandomAccountScopedAndStable(t *testing.T) {
 	db, err := storm.Open(filepath.Join(t.TempDir(), "db"))
 	require.NoError(t, err)

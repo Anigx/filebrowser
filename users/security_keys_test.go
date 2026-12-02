@@ -62,3 +62,19 @@ func TestValidSecurityHandle(t *testing.T) {
 	require.False(t, ValidSecurityHandle(make([]byte, SecurityHandleSize-1)))
 	require.False(t, ValidSecurityHandle(make([]byte, SecurityHandleSize+1)))
 }
+
+func TestLegacySecurityHandleIsDetectedForItsOwnAccountOnly(t *testing.T) {
+	for id := uint(1); id <= 8; id++ {
+		legacy := legacyDeterministicHandle(id)
+		require.True(t, ValidSecurityHandle(legacy))
+		require.True(t, IsLegacySecurityHandle(id, legacy))
+		require.False(t, AcceptsStoredSecurityHandle(id, legacy))
+		require.False(t, IsLegacySecurityHandle(id+1, legacy), "another account must not claim the handle")
+
+		handle, err := NewSecurityHandle()
+		require.NoError(t, err)
+		require.False(t, IsLegacySecurityHandle(id, handle))
+		require.True(t, AcceptsStoredSecurityHandle(id, handle))
+	}
+	require.False(t, IsLegacySecurityHandle(1, nil))
+}
