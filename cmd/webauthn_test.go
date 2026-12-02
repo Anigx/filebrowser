@@ -67,6 +67,7 @@ func TestRecoverPassword(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, got.KeyOnly)
 	require.False(t, got.HasSecurityKeys)
+	require.False(t, got.RequireSecurityKey)
 	require.True(t, got.LockPassword)
 	require.True(t, users.CheckPwd("unique replacement password", got.Password))
 	state, err := st.SecurityKeys.Get(u.ID)

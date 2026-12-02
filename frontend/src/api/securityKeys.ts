@@ -89,10 +89,9 @@ export async function list(userId: number): Promise<{
 }
 
 export async function startLogin(
-  username: string,
   recaptcha: string
 ): Promise<Ceremony<PublicKeyCredentialRequestOptionsJSON>> {
-  return requestJSON("/login/start", { username, recaptcha });
+  return requestJSON("/login/start", { recaptcha });
 }
 
 export async function finishLogin(
@@ -107,8 +106,8 @@ export async function finishLogin(
   parseToken(token);
 }
 
-export async function login(username: string, recaptcha: string) {
-  const { id, publicKey } = await startLogin(username, recaptcha);
+export async function login(recaptcha: string) {
+  const { id, publicKey } = await startLogin(recaptcha);
   await finishLogin(id, await getSecurityAssertion(publicKey));
 }
 

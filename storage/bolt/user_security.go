@@ -124,7 +124,6 @@ func (s userSecurityBackend) change(id uint, epoch uint64, approval *users.Write
 			state.AllowPasswordLogin = false
 			state.RetiredHash = ""
 		default:
-			state.Handle = previousState.Handle
 			switch {
 			case state.PasswordFallback:
 				if user.Password == "" || !previousState.PasswordFallback &&
@@ -140,7 +139,11 @@ func (s userSecurityBackend) change(id uint, epoch uint64, approval *users.Write
 			}
 		}
 		if len(state.Keys) != 0 {
-			if len(state.Handle) != 32 || len(user.Username) > users.MaxSecurityKeyUsernameBytes {
+			// The user handle is an account-bound value, not free-form state.
+			// This also migrates handles written by older releases; credentials
+			// registered before discoverable login are not usable for it anyway.
+			state.Handle = users.NewSecurityHandle(id)
+			if len(user.Username) > users.MaxSecurityKeyUsernameBytes {
 				return fberrors.ErrInvalidDataType
 			}
 			seen := make(map[string]bool, len(state.Keys))

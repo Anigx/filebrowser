@@ -20,9 +20,11 @@ pass before a release. This fork does **not** claim to fix every known upstream
 vulnerability.
 
 [Remaining risks](docs/security-status.md#residual-risk-and-review-boundary)
-include disclosure of key enrollment through the WebAuthn login method lookup,
-shared rate-limit and challenge budgets behind a reverse proxy or NAT, and the
-ability to sign in to a key-enrolled account with a leaked fallback password.
+include shared rate-limit and challenge budgets behind a reverse proxy or NAT,
+the ability to sign in to a key-enrolled account with a leaked fallback
+password, and the upgrade boundary that old non-discoverable security keys no
+longer work for usernameless sign-in and must be replaced through the documented
+recovery path.
 
 Published upstream advisories remain available from
 [GitHub Security Advisories](https://github.com/filebrowser/filebrowser/security/advisories).

@@ -2,7 +2,6 @@ package fbhttp
 
 import (
 	"bytes"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -107,6 +106,15 @@ func (a *securityKeyAuth) beginAssertion(w http.ResponseWriter, r *http.Request,
 	return a.start(w, r, c, keyStartResponse{PublicKey: options.Response})
 }
 
+func (a *securityKeyAuth) beginDiscoverableAssertion(w http.ResponseWriter, r *http.Request, c keyChallenge) (int, error) {
+	options, session, err := a.wa.BeginDiscoverableLogin(webauthn.WithUserVerification(protocol.VerificationRequired))
+	if err != nil {
+		return http.StatusInternalServerError, nil
+	}
+	c.session = *session
+	return a.start(w, r, c, keyStartResponse{PublicKey: options.Response})
+}
+
 func (a *securityKeyAuth) loginMethod(w http.ResponseWriter, r *http.Request, _ *data) (int, error) {
 	var req struct {
 		Username string `json:"username"`
@@ -131,7 +139,10 @@ func (a *securityKeyAuth) loginStart(w http.ResponseWriter, r *http.Request, d *
 		Username  string `json:"username"`
 		ReCaptcha string `json:"recaptcha"`
 	}
-	if !decodeKeyRequest(w, r, &req) || req.Username == "" || len(req.Username) > users.MaxSecurityKeyUsernameBytes {
+	// The username remains accepted for older clients but is deliberately not
+	// looked up: login is discoverable, so the response cannot depend on an
+	// account or reveal whether one has enrolled keys.
+	if !decodeKeyRequest(w, r, &req) || len(req.Username) > users.MaxSecurityKeyUsernameBytes {
 		return http.StatusBadRequest, nil
 	}
 	provider, err := d.store.Auth.Get(auth.MethodJSONAuth)
@@ -145,16 +156,8 @@ func (a *securityKeyAuth) loginStart(w http.ResponseWriter, r *http.Request, d *
 	if valid, err := pwAuth.CheckReCaptcha(req.ReCaptcha); err != nil || !valid {
 		return http.StatusForbidden, nil
 	}
-	account, err := d.store.Users.Get(d.server.Root, d.server.FollowExternalSymlinks, req.Username)
-	if err != nil || !account.HasSecurityKeys {
-		return http.StatusForbidden, nil
-	}
-	state, err := d.store.SecurityKeys.Get(account.ID)
-	if err != nil || state.Epoch != account.SessionVersion || len(state.Keys) == 0 {
-		return http.StatusForbidden, nil
-	}
-	c := keyChallenge{purpose: "login", actorID: account.ID, actorEpoch: state.Epoch, peer: peerIP(r.RemoteAddr)}
-	return a.beginAssertion(w, r, c, webAuthnUser{account.Username, state})
+	c := keyChallenge{purpose: "login", peer: peerIP(r.RemoteAddr)}
+	return a.beginDiscoverableAssertion(w, r, c)
 }
 
 func (a *securityKeyAuth) assertion(d *data, c keyChallenge, raw []byte) (*users.User, bool) {
@@ -183,17 +186,53 @@ func (a *securityKeyAuth) assertion(d *data, c keyChallenge, raw []byte) (*users
 	return nil, false
 }
 
+// assertionDiscoverable resolves the account from the assertion's user handle.
+// Every failure is reported as false so the caller can return one uniform 403.
+func (a *securityKeyAuth) assertionDiscoverable(d *data, c keyChallenge, raw []byte) (*users.User, bool) {
+	parsed, err := protocol.ParseCredentialRequestResponseBytes(raw)
+	if err != nil || !a.matchesOrigin(parsed.Response.CollectedClientData.Origin) {
+		return nil, false
+	}
+	actorID, ok := users.SecurityHandleID(parsed.Response.UserHandle)
+	if !ok {
+		return nil, false
+	}
+	user, err := d.store.Users.Get(d.server.Root, d.server.FollowExternalSymlinks, actorID)
+	if err != nil || !user.HasSecurityKeys {
+		return nil, false
+	}
+	state, err := d.store.SecurityKeys.Get(user.ID)
+	if err != nil || state.Epoch != user.SessionVersion || len(state.Keys) == 0 ||
+		!bytes.Equal(state.Handle, parsed.Response.UserHandle) {
+		return nil, false
+	}
+	handler := func(_, _ []byte) (webauthn.User, error) {
+		return webAuthnUser{user.Username, state}, nil
+	}
+	_, updated, err := a.wa.ValidatePasskeyLogin(handler, c.session, parsed)
+	if err != nil || updated == nil || updated.Authenticator.CloneWarning {
+		return nil, false
+	}
+	for _, key := range state.Keys {
+		if bytes.Equal(key.Credential.ID, updated.ID) {
+			err := d.store.SecurityKeys.UpdateCredential(user.ID, state.Epoch, key.Credential, *updated)
+			return user, err == nil
+		}
+	}
+	return nil, false
+}
+
 func (a *securityKeyAuth) loginFinish(tokenExpiry time.Duration) handleFunc {
 	return func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
 		var req keyFinishRequest
 		if !decodeKeyRequest(w, r, &req) {
-			return http.StatusBadRequest, nil
+			return http.StatusForbidden, nil
 		}
 		c, ok := a.cache.take(req.ID, func(c keyChallenge) bool { return c.purpose == "login" })
 		if !ok {
 			return http.StatusForbidden, nil
 		}
-		account, ok := a.assertion(d, c, req.Credential)
+		account, ok := a.assertionDiscoverable(d, c, req.Credential)
 		if !ok {
 			return http.StatusForbidden, nil
 		}
@@ -333,12 +372,10 @@ func (a *securityKeyAuth) registerStart(w http.ResponseWriter, r *http.Request, 
 	if len(state.Keys) >= users.MaxSecurityKeys {
 		return http.StatusBadRequest, nil
 	}
-	if len(state.Handle) == 0 {
-		state.Handle = make([]byte, 32)
-		if _, err := rand.Read(state.Handle); err != nil {
-			return http.StatusInternalServerError, err
-		}
-	}
+	// Always use the account-bound handle. A random handle from an older
+	// release could not be resolved during a discoverable login, and no
+	// discoverable credential exists before this release.
+	state.Handle = users.NewSecurityHandle(d.user.ID)
 	excluded := make([]protocol.CredentialDescriptor, 0, len(state.Keys))
 	for _, key := range state.Keys {
 		excluded = append(excluded, key.Credential.Descriptor())

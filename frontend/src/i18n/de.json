@@ -50,7 +50,7 @@
   "securityKeys": {
     "title": "Sicherheitsschlüssel",
     "signIn": "Mit Sicherheitsschlüssel anmelden",
-    "signInFailed": "Anmeldung mit Sicherheitsschlüssel fehlgeschlagen. Prüfe den Benutzernamen und versuche es erneut.",
+    "signInFailed": "Anmeldung mit Sicherheitsschlüssel fehlgeschlagen. Versuche es erneut.",
     "enterUsername": "Gib deinen Benutzernamen ein, um einen Sicherheitsschlüssel zu verwenden.",
     "unsupported": "Sicherheitsschlüssel benötigen einen unterstützten Browser und eine sichere Verbindung.",
     "canceled": "Die Schlüsselbestätigung wurde abgebrochen oder ist abgelaufen. Versuche es erneut.",
@@ -204,6 +204,7 @@
     "changeUsername": "Benutzername ändern",
     "usePassword": "Passwort verwenden",
     "passwordStepHint": "Gib das Passwort für {username} ein.",
+    "keyWithoutUsername": "Du kannst dich mit deinem Sicherheitsschlüssel ohne Benutzernamen anmelden.",
     "completeCaptcha": "Löse das CAPTCHA, um fortzufahren.",
     "signingIn": "Anmeldung läuft …",
     "tooManyAttempts": "Zu viele Anmeldeversuche. Versuche es in einer Minute erneut.",

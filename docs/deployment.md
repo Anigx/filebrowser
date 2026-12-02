@@ -103,11 +103,12 @@ On v2.64.1 or newer, add `FB_WEBAUTHN_ORIGIN=https://files.example.com` to
 you use your own Compose file, set it under the service's `environment`.
 Use the origin seen by the browser at the HTTPS proxy, and keep the
 entire database in your backup so the registered public credentials are restored.
-Enrollments from older versions keep their key-only policy until a new
-fallback password is set after key confirmation. If both credentials are
-unavailable, use the user editor or stop the server and run
+Security-key sign-in uses discoverable credentials. Keys registered by older
+releases are not discoverable and no longer work for key sign-in; an affected
+key-only account must be recovered with the user editor or the offline
 `filebrowser --database /path/to/filebrowser.db users recover-password USERNAME`
-to replace the password and remove all registered keys.
+command, then register a new key after signing in with a password. The recovery
+command replaces the password and removes all registered keys.
 
 ### Custom health endpoints
 

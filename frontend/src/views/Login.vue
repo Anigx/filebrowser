@@ -30,6 +30,12 @@
         required
       />
       <div
+        v-if="state.stage === 'username' && keyLoginAvailable"
+        class="login-hint"
+      >
+        {{ t("login.keyWithoutUsername") }}
+      </div>
+      <div
         v-if="
           securityKeysEnabled &&
           !keyLoginAvailable &&
@@ -73,12 +79,23 @@
 
       <div v-if="recaptcha" id="recaptcha"></div>
       <input
+        v-if="state.stage !== 'username'"
         class="button button--block"
         ref="submitButton"
         type="submit"
         :disabled="!!state.pending"
         :value="submitLabel"
       />
+      <button
+        v-if="state.stage === 'username'"
+        class="button button--block"
+        ref="submitButton"
+        type="button"
+        :disabled="!!state.pending"
+        @click="submitKey"
+      >
+        {{ t(state.error ? "securityKeys.retry" : "securityKeys.signIn") }}
+      </button>
       <button
         v-if="state.stage === 'username'"
         class="login-link"
@@ -148,7 +165,7 @@ const flow = createLoginFlow(keyLoginAvailable);
 const { state } = flow;
 const usernameInput = ref<HTMLInputElement>();
 const passwordInput = ref<HTMLInputElement>();
-const submitButton = ref<HTMLInputElement>();
+const submitButton = ref<HTMLButtonElement | HTMLInputElement>();
 
 const route = useRoute();
 const router = useRouter();
@@ -215,7 +232,7 @@ async function submitKey() {
   resetCaptcha();
   let ceremony;
   try {
-    ceremony = await keys.startLogin(state.username, captcha);
+    ceremony = await keys.startLogin(captcha);
   } catch (err) {
     state.error = t(
       err instanceof StatusError && err.status === 429

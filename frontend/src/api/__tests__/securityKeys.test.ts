@@ -25,7 +25,7 @@ describe("security-key sign-in API", () => {
     const late = Promise.withResolvers<Response>();
     const fetch = vi.fn().mockReturnValue(late.promise);
     vi.stubGlobal("fetch", fetch);
-    const result = keys.startLogin("alice", "");
+    const result = keys.startLogin("");
     const rejected = expect(result).rejects.toMatchObject({ status: 0 });
     await vi.advanceTimersByTimeAsync(keys.securityKeyRequestTimeout);
     await rejected;
@@ -92,14 +92,12 @@ describe("security-key sign-in API", () => {
       .mockResolvedValueOnce(new Response("Forbidden", { status: 403 }))
       .mockResolvedValueOnce(new Response("jwt"));
     vi.stubGlobal("fetch", fetch);
-    await expect(keys.startLogin("alice", "captcha")).resolves.toEqual(
-      ceremony
-    );
+    await expect(keys.startLogin("captcha")).resolves.toEqual(ceremony);
     expect(fetch).toHaveBeenNthCalledWith(
       1,
       "/files/api/webauthn/login/start",
       expect.objectContaining({
-        body: '{"username":"alice","recaptcha":"captcha"}',
+        body: '{"recaptcha":"captcha"}',
       })
     );
     await expect(keys.finishLogin(ceremony.id, {})).rejects.toMatchObject({
@@ -124,7 +122,7 @@ describe("security-key sign-in API", () => {
     const canceled = new DOMException("Canceled", "NotAllowedError");
     vi.stubGlobal("fetch", fetch);
     vi.mocked(getSecurityAssertion).mockRejectedValueOnce(canceled);
-    await expect(keys.login("alice", "")).rejects.toBe(canceled);
+    await expect(keys.login("")).rejects.toBe(canceled);
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(parseToken).not.toHaveBeenCalled();
   });

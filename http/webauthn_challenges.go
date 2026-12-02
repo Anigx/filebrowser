@@ -55,7 +55,11 @@ func (c *keyChallengeCache) put(state keyChallenge, ttl time.Duration) (string, 
 		for id, entry := range c.entries {
 			if !now.Before(entry.expires) {
 				delete(c.entries, id)
-			} else if entry.purpose == "login" && entry.actorID == state.actorID {
+			} else if entry.purpose == "login" &&
+				(state.actorID != 0 && entry.actorID == state.actorID ||
+					state.actorID == 0 && entry.peer == state.peer) {
+				// Usernameless start has no account yet, so its per-account
+				// challenge budget is applied per peer instead.
 				open++
 				if entry.peer == state.peer {
 					fromPeer++
