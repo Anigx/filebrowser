@@ -372,9 +372,10 @@ func (a *securityKeyAuth) registerStart(w http.ResponseWriter, r *http.Request, 
 	if len(state.Keys) >= users.MaxSecurityKeys {
 		return http.StatusBadRequest, nil
 	}
-	// Keep the account's existing handle so earlier registrations stay
-	// resolvable. Only the first enrollment creates a new random handle.
-	if !users.ValidSecurityHandle(state.Handle) {
+	// Keep the account's valid random handle so earlier registrations stay
+	// resolvable. Only a missing handle or one derived by an earlier release
+	// creates a new random handle.
+	if !users.AcceptsStoredSecurityHandle(d.user.ID, state.Handle) {
 		handle, err := users.NewSecurityHandle()
 		if err != nil {
 			return http.StatusInternalServerError, err

@@ -1,7 +1,10 @@
 package users
 
 import (
+	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"time"
 
@@ -12,6 +15,8 @@ const MaxSecurityKeys = 5
 const MaxSecurityKeyUsernameBytes = 256
 
 const SecurityHandleSize = 32
+
+const legacySecurityHandleDomain = "filebrowser:webauthn:handle:"
 
 // NewSecurityHandle returns a fresh random WebAuthn user handle.
 // A handle is stored per account and must not be derivable from the account ID,
@@ -26,9 +31,33 @@ func NewSecurityHandle() ([]byte, error) {
 }
 
 // ValidSecurityHandle reports whether handle has the size of a generated
-// handle. It does not establish that any account owns the handle.
+// handle. It does not establish that any account owns the handle, and it does
+// not reject a deterministic handle from an earlier release; use
+// IsLegacySecurityHandle for that.
 func ValidSecurityHandle(handle []byte) bool {
 	return len(handle) == SecurityHandleSize
+}
+
+// IsLegacySecurityHandle reports whether handle is the deterministic handle
+// that an earlier release derived from the account ID. The account ID is an
+// input, never an output: this function only recognizes stored handles that
+// must not be accepted or resolved, so it cannot be used to look up accounts.
+func IsLegacySecurityHandle(id uint, handle []byte) bool {
+	if len(handle) != SecurityHandleSize {
+		return false
+	}
+	derived := make([]byte, SecurityHandleSize)
+	binary.BigEndian.PutUint64(derived, uint64(id))
+	sum := sha256.Sum256(append([]byte(legacySecurityHandleDomain), derived[:8]...))
+	copy(derived[8:], sum[:SecurityHandleSize-8])
+	return bytes.Equal(handle, derived)
+}
+
+// AcceptsStoredSecurityHandle reports whether a stored handle may be used for
+// an account. It rejects both malformed handles and legacy deterministic
+// handles, which anyone can derive from the account ID.
+func AcceptsStoredSecurityHandle(id uint, handle []byte) bool {
+	return ValidSecurityHandle(handle) && !IsLegacySecurityHandle(id, handle)
 }
 
 var (
