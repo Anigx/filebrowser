@@ -2,6 +2,25 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [2.66.5](https://github.com/Anigx/filebrowser/compare/v2.66.4...v2.66.5) (2026-12-02)
+
+### Security
+
+* **auth:** make security-key sign-in usernameless with discoverable credentials; registration requests `residentKey: required`, so the authenticator offers the passkey without a username
+* **auth:** answer `login/start` without looking up the account and without `allowCredentials`, with the same response for unknown usernames, accounts without keys, accounts with keys and requests without a username
+* **auth:** resolve `login/finish` through a random per-account user handle that is not derived from the account ID, keep replay protection, and return one uniform `403` for every failure
+* **auth:** compare a presented user handle against the stored security states without an early exit, so the lookup does not short-circuit on whether an account has keys
+* **auth:** never accept user handles stored by the untagged intermediate build that derived them from the account ID; the next registration or other epoch-changing write replaces such a handle with a random one
+* **recovery:** document and test `users recover-password`, which removes all security keys, sets a new password and revokes the account's sessions
+
+### Breaking Changes
+
+* Security keys registered by earlier releases as non-discoverable credentials no longer work for key sign-in. An account that can only sign in with such a key needs the documented `users recover-password` path while the server is stopped and must register a new key afterwards. The old key cannot be used to recover the account.
+
+### Bug Fixes
+
+* **frontend:** allow usernameless security-key sign-in by click and by Enter, keep the username optional on the key stage while password sign-in still requires it, and show a neutral failure message that does not mention a username
+
 ## [2.66.4](https://github.com/Anigx/filebrowser/compare/v2.66.3...v2.66.4) (2026-12-02)
 
 ### Security
