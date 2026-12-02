@@ -68,19 +68,17 @@ func newTestAuthenticator(t *testing.T, credentialID, handle []byte) *testAuthen
 
 func (a *testAuthenticator) storedCredential(t *testing.T) webauthn.Credential {
 	t.Helper()
-	coordinate := func(value []byte) []byte {
-		padded := make([]byte, 32)
-		copy(padded[32-len(value):], value)
-		return padded
-	}
+	encoded, err := a.key.PublicKey.Bytes()
+	require.NoError(t, err)
+	require.Len(t, encoded, 65)
 	cose, err := webauthncbor.Marshal(webauthncose.EC2PublicKeyData{
 		PublicKeyData: webauthncose.PublicKeyData{
 			KeyType:   int64(webauthncose.EllipticKey),
 			Algorithm: int64(webauthncose.AlgES256),
 		},
 		Curve:  int64(webauthncose.P256),
-		XCoord: coordinate(a.key.PublicKey.X.Bytes()),
-		YCoord: coordinate(a.key.PublicKey.Y.Bytes()),
+		XCoord: encoded[1:33],
+		YCoord: encoded[33:65],
 	})
 	require.NoError(t, err)
 	flags := protocol.FlagUserPresent | protocol.FlagUserVerified
