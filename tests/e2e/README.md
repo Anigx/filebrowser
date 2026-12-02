@@ -73,12 +73,12 @@ QA_BASE_PATH='' QA_FILEBROWSER_BIN=./filebrowser python tests/e2e/security_key.p
 ```
 
 Set `QA_CHROMIUM` to use an existing Chromium-based executable. These tests
-use a virtual authenticator, not a physical YubiKey. They cover automatic key
-sign-in, canceled assertions and retry, password fallback, unsupported
-browsers, hanging lookup/start requests, redirects, backup keys and reset,
-session/target/role checks for real key proofs, global settings step-up, and
-signup retry with a local single-use CAPTCHA fixture. The release gate also
-requires an upgrade from a real key-only database created by the pinned
+use a virtual authenticator, not a physical YubiKey. They cover direct key
+sign-in without a method lookup, canceled assertions and retry, password
+fallback, unsupported browsers, hanging start/finish requests, redirects,
+backup keys and reset, session/target/role checks for real key proofs, global
+settings step-up, and signup retry with a local single-use CAPTCHA fixture.
+The release gate also requires an upgrade from a real key-only database created by the pinned
 pre-fallback version. To include that check locally, supply the pre-change
 binary with its matching embedded frontend:
 
