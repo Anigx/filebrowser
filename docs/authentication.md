@@ -28,7 +28,7 @@ Where `https://recaptcha.net` is any provider you want.
 
 <a id="passwordless-security-keys-webauthn"></a>
 
-### Anmeldung mit Sicherheitsschlüsseln (WebAuthn)
+### Signing in with security keys (WebAuthn)
 
 With JSON authentication, users can sign in with a FIDO2 key, such as a
 compatible YubiKey. Configure the public browser origin, not the
@@ -54,67 +54,62 @@ passwords before changing the hostname or leaving JSON authentication. To
 turn WebAuthn off, remove the startup setting and clear the stored origin
 with `filebrowser config set --webauthn.origin=` while stopped.
 
-Bestätige unter **Einstellungen → Profil → Sicherheitsschlüssel** dein aktuelles
-Passwort und registriere einen Schlüssel. Mit dem ersten Schlüssel wird
-`requireSecurityKey` automatisch aktiviert; bestehende Sitzungen werden
-ungültig. Nach dem Upgrade gilt die Schlüsselpflicht bei neuen Anmeldungen
-auch für bereits registrierte Konten. Das bestehende Passwort bleibt
-gespeichert, wird aber bei der Anmeldung abgelehnt. Melde dich mit deinem
-Schlüssel an und registriere nach Möglichkeit einen Ersatzschlüssel.
+Under **Settings → Profile → Security keys**, confirm your current password
+and register a key. With the first key, `requireSecurityKey` is enabled
+automatically; existing sessions become invalid. After the upgrade, the key
+requirement applies to new sign-ins even for already registered accounts.
+The existing password remains stored but is rejected at sign-in. Sign in with
+your key and register a replacement key if possible.
 
-Gib bei der Anmeldung deinen Benutzernamen ein. **Mit Sicherheitsschlüssel
-anmelden** startet WebAuthn direkt und der Browser kann eine Bestätigung
-(z. B. eine PIN) verlangen. **Passwort verwenden** öffnet die Passwortmaske
-direkt oder nach einem abgebrochenen oder fehlgeschlagenen Schlüsselversuch.
-Die Passwortmaske bleibt für alle sichtbar. Ist `requireSecurityKey` aktiv,
-antwortet die Passwortanmeldung wie bei falschen Zugangsdaten, auch wenn
-das Passwort stimmt. Ein solches Konto benötigt einen WebAuthn-fähigen Browser.
-Ist CAPTCHA aktiviert, muss es vor jedem Anmeldeversuch gelöst werden.
+At sign-in, enter your username. **Sign in with security key** starts WebAuthn
+directly and the browser may ask for confirmation (e.g. a PIN). **Use
+password** opens the password form directly or after a cancelled or failed
+key attempt. The password form remains visible to everyone. If
+`requireSecurityKey` is active, password sign-in responds as it does for
+wrong credentials, even if the password is correct. Such an account requires
+a WebAuthn-capable browser. If CAPTCHA is enabled, it must be solved before
+every sign-in attempt.
 
-Mit **Allow password sign-in** lässt sich die Passwortanmeldung nach einer
-frischen Schlüsselbestätigung wieder freigeben. **Require security key**
-schaltet sie wieder ab. Beide Aktionen behalten die registrierten Schlüssel
-und melden alle Sitzungen des betroffenen Kontos ab. Konten ohne verwendbares
-Passwort müssen zuerst über **Set fallback password** ein neues setzen; alte,
-bereits stillgelegte Passwörter werden nicht wiederhergestellt. Das Setzen
-allein gibt die Passwortanmeldung nicht frei.
+**Allow password sign-in** re-enables password sign-in after a fresh key
+confirmation. **Require security key** disables it again. Both actions keep
+the registered keys and sign out all sessions of the affected account.
+Accounts without a usable password must first set a new one via **Set
+fallback password**; old passwords that have already been retired are not
+restored. Setting it alone does not enable password sign-in.
 
-Die authentifizierte API liefert `requireSecurityKey` in der Kontenansicht
-und der Schlüsselliste sowie als Vorschau bei der Registrierung. Für eine
-explizite Änderung sende `PUT /api/users/{id}` mit `what: "user"`,
-`which: ["requireSecurityKey"]`, der ID und dem gewünschten Booleschen Wert
-in `data` sowie einem frischen `proof` für `update-key-requirement` und die
-Ziel-ID.
+The authenticated API returns `requireSecurityKey` in the account view and
+the key list as well as a preview at registration. For an explicit change,
+send `PUT /api/users/{id}` with `what: "user"`,
+`which: ["requireSecurityKey"]`, the ID and the desired Boolean value in
+`data`, plus a fresh `proof` for `update-key-requirement` and the target ID.
 
-**Wiederherstellung:** Ein Administrator kann im Benutzereditor mit einem
-eigenen registrierten Schlüssel die Passwortanmeldung für das betroffene
-Konto freigeben, ohne dessen Schlüssel zu löschen. Fehlt ein verwendbares
-Passwort, kann er dort zunächst ein neues setzen. Sind Schlüssel verloren
-oder gestohlen, kann ein Administrator auch **Reset security keys** wählen.
-Der Reset bestätigt die Anmeldemethode des Administrators, entfernt alle
-Schlüssel des Zielkontos und erlaubt dessen Passwortanmeldung wieder. Beide
-Freigabewege erzeugen einen `user-update`-Audit-Eintrag. Kommuniziere ein
-Ersatzpasswort über einen sicheren Kanal.
+**Recovery:** In the user editor, an administrator can use one of their own
+registered keys to enable password sign-in for the affected account without
+deleting its keys. If no usable password exists, they can first set a new one
+there. If keys are lost or stolen, an administrator can also choose **Reset
+security keys**. The reset confirms the administrator's sign-in method,
+removes all keys of the target account and allows its password sign-in again.
+Both approval paths create a `user-update` audit entry. Communicate a
+replacement password over a secure channel.
 
-Ohne Zugriff auf ein Administratorkonto stoppe File Browser und führe aus:
+Without access to an administrator account, stop File Browser and run:
 
 ```sh
 filebrowser --database /path/to/filebrowser.db users recover-password USERNAME
 ```
 
-Der Befehl fragt das Passwort verdeckt ab, ersetzt es und widerruft Schlüssel
-und Sitzungen. Es gibt keine Wiederherstellungscodes oder Passwort-Resets per
-E-Mail. Nur ein [Datenbank-Backup](deployment.md#consistent-backup) kann
-registrierte Schlüssel wiederherstellen. Verwende keine ältere Programmversion
-mit dieser Datenbank, da sie die Schlüsselpflicht nicht durchsetzt.
+The command prompts for the password without echo, replaces it and revokes
+keys and sessions. There are no recovery codes or password resets by email.
+Only a [database backup](deployment.md#consistent-backup) can restore
+registered keys. Do not use an older program version with this database,
+because it does not enforce the key requirement.
 
-**Restrisiken:** Nach der Freigabe genügt ein bekanntes Passwort für den
-Dateizugriff. Sensible Konto- und Einstellungsänderungen erfordern bei
-weiterhin registrierten Schlüsseln eine frische Schlüsselbestätigung.
-Ein kompromittiertes Administratorkonto kann den Wiederherstellungsweg
-missbrauchen. Beim Start einer WebAuthn-Anmeldung können nicht auffindbare
-Schlüssel über `allowCredentials` weiterhin offenlegen, ob Schlüssel für
-einen Benutzernamen registriert sind.
+**Residual risks:** After approval, a known password is enough for file
+access. Sensitive account and settings changes still require a fresh key
+confirmation while keys remain registered. A compromised administrator
+account can abuse the recovery path. When a WebAuthn sign-in starts,
+non-discoverable keys can still reveal via `allowCredentials` whether keys
+are registered for a username.
 
 ## Proxy Header
 

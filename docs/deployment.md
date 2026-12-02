@@ -234,26 +234,26 @@ the loaded image ID against the source over a trusted channel.
 
 ---
 
-## Selbstregistrierung (Signup)
+## Self-registration (signup)
 
-Aktiviere unter **Settings → Global Settings** sowohl die Selbstregistrierung
-(`signup`) als auch das automatische Anlegen von Benutzerverzeichnissen
-(`createUserDir`). Per CLI geht das mit
-`filebrowser config set --signup --createUserDir`. Ist `createUserDir` aus,
-blendet die Anmeldeseite die Registrierung aus und die API antwortet mit HTTP
-405, ohne ein Konto anzulegen.
+Under **Settings → Global Settings**, enable both self-registration
+(`signup`) and automatic creation of user directories (`createUserDir`). Via
+CLI, use `filebrowser config set --signup --createUserDir`. If `createUserDir`
+is off, the sign-in page hides registration and the API responds with HTTP
+405 without creating an account.
 
-Der Scope neuer Konten ergibt sich aus `userHomeBasePath` und dem normalisierten
-Benutzernamen, zum Beispiel `/users/alice` bei der Standard-Basis `/users`.
-`defaults.scope` wird bei der Selbstregistrierung ignoriert. Vergeben wird nur
-der eigene Verzeichnis-Scope; darin gelten die voreingestellten Dateirechte.
-Adminrechte, Ausführungsrechte und voreingestellte Befehle werden nicht vergeben.
+The scope of new accounts is derived from `userHomeBasePath` and the
+normalized username, for example `/users/alice` with the default base
+`/users`. `defaults.scope` is ignored for self-registration. Only the
+account's own directory scope is assigned; the default file permissions
+apply within it. Admin rights, execute rights and predefined commands are
+not granted.
 
-Halte den Basisordner für Benutzerverzeichnisse frei von fremden Daten und
-Symlink-Aliasen und lass `followExternalSymlinks` deaktiviert, damit Dateioperationen
-im zugewiesenen Verzeichnis bleiben. Bereits registrierte Konten behalten ihren
-bisherigen Scope; überprüfe ihn, wenn bisher Selbstregistrierung ohne
-`createUserDir` möglich war.
+Keep the base directory for user directories free of unrelated data and
+symlink aliases and leave `followExternalSymlinks` disabled so that file
+operations stay within the assigned directory. Already registered accounts
+keep their previous scope; review it if self-registration without
+`createUserDir` was previously possible.
 
 ## Fail2ban
 
