@@ -286,7 +286,7 @@ def check_late_login_token(user, base, password):
     response = route.fetch()
     assert response.ok
     user.clock.fast_forward(8_500)
-    expect(user.get_by_role("alert")).to_contain_text("Could not sign in with a security key")
+    expect(user.get_by_role("alert")).to_contain_text("Sign-in failed. Try again or use your password.")
     route.fulfill(response=response)
     user.unroute(pattern)
     expect(user.get_by_role("button", name="Try again")).to_be_enabled()
