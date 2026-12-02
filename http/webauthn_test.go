@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -49,9 +50,9 @@ func TestWebAuthnLoginMethod(t *testing.T) {
 		WebAuthnOrigin: "http://localhost:8000",
 	}
 	require.NoError(t, st.Settings.Save(set))
-	captchaCalls := 0
+	var captchaCalls atomic.Int32
 	captcha := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		captchaCalls++
+		captchaCalls.Add(1)
 		_, _ = io.WriteString(w, `{"success":false}`)
 	}))
 	defer captcha.Close()
@@ -76,18 +77,41 @@ func TestWebAuthnLoginMethod(t *testing.T) {
 	lookup := func(ip, origin, body string) *httptest.ResponseRecorder {
 		return call(method, "/", ip, origin, "application/json", body)
 	}
-	for username, want := range map[string]string{
-		"session-user": "securityKey", "password-user": "password", "unknown": "password",
-	} {
+	usernames := []string{"unknown", "password-user", "session-user"}
+	for _, username := range usernames {
 		response := lookup("192.0.2.1:123", set.WebAuthnOrigin, fmt.Sprintf(`{"username":%q}`, username))
 		require.Equal(t, http.StatusOK, response.Code)
-		require.Equal(t, fmt.Sprintf(`{"method":%q}`, want), response.Body.String())
-		require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
-		require.Equal(t, "application/json; charset=utf-8", response.Header().Get("Content-Type"))
-		require.Empty(t, response.Result().Cookies())
 	}
 	require.Empty(t, a.cache.entries)
-	require.Zero(t, captchaCalls)
+	require.Zero(t, captchaCalls.Load())
+	t.Run("enrollment does not change the response", func(t *testing.T) {
+		handler, err := NewHandler(nil, nil, nil, st, server, fstest.MapFS{})
+		require.NoError(t, err)
+		const path = "/api/webauthn/login/method"
+		getResponse := func(username string) *httptest.ResponseRecorder {
+			body := fmt.Sprintf(`{"username":%q}`, username)
+			return call(handler, path, "192.0.2.1:123", set.WebAuthnOrigin, "application/json", body)
+		}
+		wireResponse := func(response *httptest.ResponseRecorder) string {
+			var wire bytes.Buffer
+			_, err := fmt.Fprintf(&wire, "%d\r\n", response.Code)
+			require.NoError(t, err)
+			require.NoError(t, response.Result().Header.Write(&wire))
+			wire.WriteString("\r\n")
+			wire.Write(response.Body.Bytes())
+			return wire.String()
+		}
+		first := getResponse(usernames[0])
+		want := wireResponse(first)
+		for _, username := range usernames[1:] {
+			require.Equal(t, want, wireResponse(getResponse(username)), "response for %s", username)
+		}
+		require.Equal(t, http.StatusOK, first.Code)
+		require.Equal(t, `{"method":"securityKey"}`, first.Body.String())
+		require.Equal(t, "no-store", first.Header().Get("Cache-Control"))
+		require.Equal(t, "application/json; charset=utf-8", first.Header().Get("Content-Type"))
+		require.Empty(t, first.Result().Cookies())
+	})
 	require.Equal(t, http.StatusForbidden, lookup("192.0.2.1:123", "https://other.example", `{"username":"session-user"}`).Code)
 	for _, invalid := range []string{
 		`null`, `{}`, `{"username":"x","recaptcha":"not allowed"}`, `{"username":"x"} {}`,
@@ -109,7 +133,7 @@ func TestWebAuthnLoginMethod(t *testing.T) {
 	}
 	require.Equal(t, http.StatusTooManyRequests, call(handler, "/api/login", "192.0.2.1:456", "", "application/json", `{"username":"unknown"}`).Code)
 	require.Equal(t, http.StatusOK, call(handler, "/api/webauthn/login/method", "192.0.2.1:123", "", "application/json", `{"username":"unknown"}`).Code)
-	require.Zero(t, captchaCalls)
+	require.Zero(t, captchaCalls.Load())
 
 	// A separate non-WebAuthn database can start without the method route.
 	plain := sessionTestStorage(t, set.Key)

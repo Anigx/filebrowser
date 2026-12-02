@@ -105,7 +105,7 @@ func (a *securityKeyAuth) beginAssertion(w http.ResponseWriter, r *http.Request,
 	return a.start(w, r, c, options.Response)
 }
 
-func (a *securityKeyAuth) loginMethod(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
+func (a *securityKeyAuth) loginMethod(w http.ResponseWriter, r *http.Request, _ *data) (int, error) {
 	var req struct {
 		Username string `json:"username"`
 	}
@@ -119,16 +119,9 @@ func (a *securityKeyAuth) loginMethod(w http.ResponseWriter, r *http.Request, d 
 	if !valid {
 		return http.StatusBadRequest, nil
 	}
-	method := "password"
-	account, err := d.store.Users.Get(d.server.Root, d.server.FollowExternalSymlinks, req.Username)
-	switch {
-	case errors.Is(err, fberrors.ErrNotExist):
-	case err != nil:
-		return http.StatusInternalServerError, err
-	case account.HasSecurityKeys:
-		method = "securityKey"
-	}
-	return renderJSON(w, r, map[string]string{"method": method})
+	// Legacy clients read this field to decide whether to offer WebAuthn.
+	// Advertise the instance capability without looking up an account.
+	return renderJSON(w, r, map[string]string{"method": "securityKey"})
 }
 
 func (a *securityKeyAuth) loginStart(w http.ResponseWriter, r *http.Request, d *data) (int, error) {

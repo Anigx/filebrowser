@@ -81,8 +81,12 @@ def begin_login(page, base, name, query=""):
     page.get_by_placeholder("Username", exact=True).fill(name)
 
 
-def continue_login(page):
-    page.get_by_role("button", name="Continue", exact=True).click()
+def choose_key_login(page):
+    page.get_by_role("button", name="Sign in with a security key", exact=True).click()
+
+
+def choose_password_login(page):
+    page.get_by_role("button", name="Use password", exact=True).click()
 
 
 def submit_password(page, password):
@@ -225,32 +229,28 @@ def check_admin_proofs(admin, base, admin_password, operator_password, new_passw
 
 
 def check_hanging_requests(browser, base, password):
-    for path, error in [
-        ("method", "Could not check the sign-in method"),
-        ("start", "Could not start security-key sign-in"),
-    ]:
-        page = browser.new_page(locale="en-US")
-        try:
-            page.clock.install()
-            intercepted = []
-            page.route(f"**/api/webauthn/login/{path}", lambda route: intercepted.append(route))
-            begin_login(page, base, "fixture-user")
-            with page.expect_request(f"**/api/webauthn/login/{path}"):
-                continue_login(page)
-            expect(page.locator("input[type=password]")).to_have_count(0)
-            page.clock.fast_forward(8_500)
-            expect(page.get_by_role("alert")).to_contain_text(error)
-            assert len(intercepted) == 1
-            intercepted.pop().fulfill(json={"method": "securityKey"} if path == "method" else {
-                "id": "late", "publicKey": {"challenge": "AQ"}
-            })
-            expect(page.get_by_role("alert")).to_contain_text(error)
-            expect(page.get_by_role("button", name="Try again")).to_be_enabled()
-            page.get_by_role("button", name="Use password").click()
-            submit_password(page, password)
-            page.wait_for_url("**/files/**")
-        finally:
-            page.close()
+    page = browser.new_page(locale="en-US")
+    try:
+        page.clock.install()
+        intercepted = []
+        pattern = "**/api/webauthn/login/start"
+        page.route(pattern, lambda route: intercepted.append(route))
+        begin_login(page, base, "fixture-user")
+        with page.expect_request(pattern):
+            choose_key_login(page)
+        expect(page.locator("input[type=password]")).to_have_count(0)
+        page.clock.fast_forward(8_500)
+        error = "Could not start security-key sign-in"
+        expect(page.get_by_role("alert")).to_contain_text(error)
+        assert len(intercepted) == 1
+        intercepted.pop().fulfill(json={"id": "late", "publicKey": {"challenge": "AQ"}})
+        expect(page.get_by_role("alert")).to_contain_text(error)
+        expect(page.get_by_role("button", name="Try again")).to_be_enabled()
+        choose_password_login(page)
+        submit_password(page, password)
+        page.wait_for_url("**/files/**")
+    finally:
+        page.close()
 
 
 def check_late_login_token(user, base, password):
@@ -260,7 +260,7 @@ def check_late_login_token(user, base, password):
     user.route(pattern, lambda route: held.append(route))
     begin_login(user, base, "fixture-user")
     with user.expect_request(pattern):
-        continue_login(user)
+        choose_key_login(user)
     expect(user.get_by_text("Waiting for confirmation…", exact=True)).to_be_visible()
     assert len(held) == 1
     route = held.pop()
@@ -272,7 +272,7 @@ def check_late_login_token(user, base, password):
     user.unroute(pattern)
     expect(user.get_by_role("button", name="Try again")).to_be_enabled()
     assert not user.evaluate("localStorage.getItem('jwt')")
-    user.get_by_role("button", name="Use password").click()
+    choose_password_login(user)
     submit_password(user, password)
     user.wait_for_url("**/files/**")
     user.evaluate("localStorage.removeItem('jwt')")
@@ -371,8 +371,10 @@ def run():
                 try:
                     def login(page, name, password=None):
                         begin_login(page, base, name)
-                        continue_login(page)
-                        if password is not None:
+                        if password is None:
+                            choose_key_login(page)
+                        else:
+                            choose_password_login(page)
                             submit_password(page, password)
                         page.wait_for_url("**/files/**")
 
@@ -388,13 +390,9 @@ def run():
                         stop(process)
                         process = start()
                         begin_login(legacy, base, "fixture-legacy")
-                        # Discover the key while suppressing the automatic ceremony.
-                        legacy.route("**/api/webauthn/login/start", lambda route: route.fulfill(status=403))
-                        continue_login(legacy)
-                        legacy.get_by_role("button", name="Use password").click()
+                        choose_password_login(legacy)
                         submit_password(legacy, user_password)
-                        expect(legacy.get_by_role("alert")).to_contain_text("no fallback password is set")
-                        legacy.unroute("**/api/webauthn/login/start")
+                        expect(legacy.get_by_role("alert")).to_contain_text("Wrong credentials")
                         occupy_login_slots(port, prefix, "fixture-legacy")
                         login(legacy, "fixture-legacy")
                         legacy.goto(base + "/settings/profile")
@@ -424,9 +422,10 @@ def run():
                         navigator.credentials.get = () =>
                             Promise.reject(new DOMException("Canceled fixture", "NotAllowedError"));
                     """)
+                    canceled.route("**/api/webauthn/login/method", lambda route: route.abort())
                     begin_login(canceled, base, "fixture-user")
                     with canceled.expect_response("**/api/webauthn/login/start") as start_response:
-                        continue_login(canceled)
+                        choose_key_login(canceled)
                     first = start_response.value.json()["id"]
                     expect(canceled.locator("input[type=password]")).to_have_count(0)
                     expect(canceled.get_by_role("alert")).to_contain_text("canceled or timed out")
@@ -435,34 +434,29 @@ def run():
                         retry.click()
                     assert retry_response.value.json()["id"] != first
                     expect(canceled.get_by_role("alert")).to_contain_text("canceled or timed out")
-                    canceled.get_by_role("button", name="Use password").click()
+                    choose_password_login(canceled)
                     submit_password(canceled, user_password)
                     canceled.wait_for_url("**/files/**")
                     canceled.close()
 
                     unsupported = browser.new_page(locale="en-US")
                     unsupported.add_init_script("window.PublicKeyCredential = undefined;")
-                    begin_login(unsupported, base, "fixture-user")
-                    continue_login(unsupported)
-                    expect(unsupported.get_by_text("this browser cannot use one", exact=False)).to_be_visible()
-                    expect(unsupported.locator("input[type=password]")).to_have_count(0)
-                    expect(unsupported.get_by_role("button", name="Use password")).to_be_enabled()
+                    unsupported.goto(base + "/login")
+                    expect(unsupported.get_by_text("This browser does not support security keys", exact=False)).to_be_visible()
+                    expect(unsupported.get_by_role("button", name="Sign in with a security key")).to_have_count(0)
+                    unsupported.get_by_placeholder("Username", exact=True).fill("fixture-user")
+                    unsupported.get_by_placeholder("Password", exact=True).fill(user_password)
+                    unsupported.get_by_role("button", name="Login", exact=True).click()
+                    unsupported.wait_for_url("**/files/**")
                     unsupported.close()
 
-                    lookup_failed = browser.new_page(locale="en-US")
-                    lookup_failed.route("**/api/webauthn/login/method", lambda route: route.fulfill(status=429))
-                    begin_login(lookup_failed, base, "fixture-user")
-                    continue_login(lookup_failed)
-                    expect(lookup_failed.get_by_role("alert")).to_contain_text("Could not check the sign-in method")
-                    expect(lookup_failed.get_by_role("button", name="Try again")).to_be_enabled()
-                    expect(lookup_failed.get_by_role("button", name="Use password")).to_be_enabled()
-                    lookup_failed.close()
                     check_hanging_requests(browser, base, user_password)
                     check_late_login_token(user, base, user_password)
 
                     begin_login(user, base, "fixture-user", "?redirect=/files/redirect/&logout-reason=inactivity")
                     expect(user.get_by_text("You have been logged out due to inactivity.")).to_be_visible()
-                    continue_login(user)
+                    user.route("**/api/webauthn/login/method", lambda route: route.abort())
+                    choose_key_login(user)
                     user.wait_for_url(base + "/files/redirect/")
 
                     # The first key confirms backup enrollment. Swap devices before
@@ -530,12 +524,12 @@ def run():
                             process = start()
                             captcha_page = browser.new_page(locale="en-US")
                             begin_login(captcha_page, base, "fixture-user")
-                            continue_login(captcha_page)
+                            choose_key_login(captcha_page)
                             expect(captcha_page.get_by_role("alert")).to_contain_text("Complete the CAPTCHA")
-                            captcha_page.get_by_role("button", name="Solve fixture CAPTCHA").click()
-                            continue_login(captcha_page)
+                            choose_password_login(captcha_page)
                             expect(captcha_page.locator("input[type=password]")).to_be_visible()
                             assert not captcha.tokens
+                            captcha_page.get_by_role("button", name="Solve fixture CAPTCHA").click()
                             submit_password(captcha_page, user_password)
                             captcha_page.wait_for_url("**/files/**")
 
@@ -561,7 +555,7 @@ def run():
                             admin.evaluate("localStorage.removeItem('jwt')")
                             begin_login(admin, base, "fixture-admin")
                             admin.get_by_role("button", name="Solve fixture CAPTCHA").click()
-                            continue_login(admin)
+                            choose_key_login(admin)
                             admin.wait_for_url("**/files/**")
                             assert len(captcha.tokens) == len(set(captcha.tokens)) == 3
                         finally:

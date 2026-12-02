@@ -24,18 +24,10 @@ describe("sign-in stages", () => {
     expect(state.stage).toBe("username");
     state.username = "alice";
     state.password = "discard me";
-    expect(flow.begin("method")).toBe(true);
-    expect(flow.begin("method")).toBe(false);
-    flow.selectMethod("securityKey", true);
-    expect(state).toMatchObject({
-      stage: "key",
-      username: "alice",
-      password: "",
-      keyAccount: true,
-    });
     expect(flow.begin("key")).toBe(true);
+    expect(flow.begin("key")).toBe(false);
     flow.usePassword();
-    expect(state.stage).toBe("key");
+    expect(state.stage).toBe("username");
     state.pending = null;
     state.error = "Timed out";
     expect(flow.begin("key")).toBe(true);
@@ -45,46 +37,30 @@ describe("sign-in stages", () => {
     expect(state).toMatchObject({
       stage: "password",
       username: "alice",
-      keyAccount: true,
+      password: "",
     });
     state.password = "fallback";
     flow.reset();
     expect(state).toMatchObject({
       stage: "username",
       password: "",
-      keyAccount: false,
     });
   });
 
-  it("preserves the username on unsupported browsers and method errors", () => {
+  it("offers password login without a key attempt", () => {
     const flow = createLoginFlow(true);
     flow.state.username = "bob";
-    flow.selectMethod("securityKey", false);
-    expect(flow.state).toMatchObject({ stage: "key", unsupported: true });
-    flow.usePassword();
-    expect(flow.state).toMatchObject({ stage: "password", username: "bob" });
-    flow.reset();
-    flow.begin("method");
-    flow.failMethod("Lookup failed");
-    expect(flow.state).toMatchObject({
-      stage: "username",
-      pending: null,
-      methodFailed: true,
-    });
     flow.usePassword();
     expect(flow.state).toMatchObject({
       stage: "password",
       username: "bob",
-      keyAccount: false,
       error: "",
     });
   });
 
-  it("supports password-only instances, ordinary accounts and signup resets", () => {
+  it("supports password-only instances and signup resets", () => {
     expect(createLoginFlow(false).state.stage).toBe("password");
     const flow = createLoginFlow(true);
-    flow.selectMethod("password", false);
-    expect(flow.state).toMatchObject({ stage: "password", keyAccount: false });
     flow.reset("signup");
     flow.state.password = flow.state.passwordConfirm = "new-password";
     flow.reset();

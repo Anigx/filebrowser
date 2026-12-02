@@ -81,12 +81,18 @@ misleading.
   built-in file mutation. This does not account for out-of-band filesystem or
   account changes, separate paths to the same inode (for example hard links),
   or public requests already using a share when it is revoked.
-- `POST /api/webauthn/login/method` discloses whether the supplied username has
-  enrolled a key. Unknown names and accounts without keys return the same
-  response; no credential metadata is returned. The endpoint does not consume
-  CAPTCHA or allocate a challenge. Distributed peers can still discover
-  enrollment for known names.
-- Method lookup and password login each apply a budget of 10 requests/minute
+- `POST /api/webauthn/login/method` meldet bei gültigen Anfragen innerhalb
+  der Rate-Limits einheitlich `200 {"method":"securityKey"}`. Die Antwort
+  beschreibt die Instanz, unabhängig vom Benutzernamen. Der Endpunkt greift
+  auf keine Kontodaten zu, prüft kein CAPTCHA und erzeugt keine Challenge.
+  Die Anmeldeseite ruft ihn nicht mehr auf.
+- Der eigentliche WebAuthn-Start (`POST /api/webauthn/login/start`) bleibt
+  ein Restrisiko: Für bestehende, nicht auffindbare Schlüssel
+  (*non-discoverable credentials*) benötigt der Browser eine Liste der
+  erlaubten Credential-IDs. Daher kann ein Aufrufer innerhalb der
+  Rate-Limits und nach der optionalen CAPTCHA-Prüfung weiterhin erkennen,
+  ob ein Konto Schlüssel registriert hat.
+- The legacy method endpoint and password login each apply a budget of 10 requests/minute
   per peer IP and 20/minute per tracked normalized username on WebAuthn
   instances. When the username table is full, an untracked name is subject
   only to the peer IP budget. The IP is the direct peer, so clients behind

@@ -86,19 +86,6 @@ export async function list(
   ).json();
 }
 
-export async function method(
-  username: string
-): Promise<"securityKey" | "password"> {
-  const { method: result } = await requestJSON<{ method: unknown }>(
-    "/login/method",
-    { username }
-  );
-  if (result !== "securityKey" && result !== "password") {
-    throw new Error("Invalid sign-in method");
-  }
-  return result;
-}
-
 export async function startLogin(
   username: string,
   recaptcha: string
