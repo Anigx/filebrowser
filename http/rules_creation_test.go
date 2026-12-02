@@ -30,7 +30,7 @@ func aliasCreationFixture(t *testing.T) (string, *storage.Storage, string) {
 	if err := os.WriteFile(filepath.Join(scope, "src", "file.txt"), []byte("payload"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join("protected"), filepath.Join(scope, "alias")); err != nil {
+	if err := os.Symlink("protected", filepath.Join(scope, "alias")); err != nil {
 		t.Skipf("cannot create symlink: %v", err)
 	}
 
@@ -146,7 +146,7 @@ func TestRulesDenyUncreatedPathResolvedBelowAlias(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(scope, "protected"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join("protected"), filepath.Join(scope, "alias")); err != nil {
+	if err := os.Symlink("protected", filepath.Join(scope, "alias")); err != nil {
 		t.Skipf("cannot create symlink: %v", err)
 	}
 
