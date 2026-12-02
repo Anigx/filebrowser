@@ -2,13 +2,14 @@ package fbhttp
 
 import (
 	"bytes"
-	"io"
+	"errors"
 	"net/http"
 	"regexp"
 	"strings"
 
 	"github.com/asticode/go-astisub"
 
+	fberrors "github.com/filebrowser/filebrowser/v2/errors"
 	"github.com/filebrowser/filebrowser/v2/files"
 )
 
@@ -51,7 +52,7 @@ func subtitleFileHandler(w http.ResponseWriter, r *http.Request, file *files.Fil
 		return http.StatusRequestEntityTooLarge, nil
 	}
 
-	fd, err := openRegularFile(file)
+	fd, err := files.OpenRegularFile(file.Fs, file.Path)
 	if err != nil {
 		return errToStatus(err), err
 	}
@@ -60,12 +61,12 @@ func subtitleFileHandler(w http.ResponseWriter, r *http.Request, file *files.Fil
 	// load subtitle for conversion to vtt
 	var sub *astisub.Subtitles
 	if strings.HasSuffix(file.Name, ".srt") || strings.HasSuffix(file.Name, ".ass") || strings.HasSuffix(file.Name, ".ssa") {
-		content, readErr := io.ReadAll(io.LimitReader(fd, maxSubtitleBytes+1))
-		if readErr != nil {
-			return http.StatusInternalServerError, readErr
-		}
-		if int64(len(content)) > maxSubtitleBytes {
+		content, readErr := files.ReadAllLimited(fd, maxSubtitleBytes)
+		if errors.Is(readErr, fberrors.ErrFileTooLarge) {
 			return http.StatusRequestEntityTooLarge, nil
+		}
+		if readErr != nil {
+			return errToStatus(readErr), readErr
 		}
 		if strings.HasSuffix(file.Name, ".srt") {
 			sub, err = astisub.ReadFromSRT(bytes.NewReader(normalizeSRTLineBreaks(content)))
