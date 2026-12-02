@@ -86,9 +86,11 @@ func NewHandlerWithSettings(
 		auditRecorder = audit.NewRecorder(store.Audit)
 	}
 
+	downloads := newShareDownloads()
 	monkey := func(fn handleFunc, prefix string) http.Handler {
 		return handle(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
 			d.keyAuth = keyAuth
+			d.shareDownloads = downloads
 			return fn(w, r, d)
 		}, prefix, store, server, auditRecorder)
 	}
@@ -161,6 +163,7 @@ func NewHandlerWithSettings(
 
 	public := api.PathPrefix("/public").Subrouter()
 	public.PathPrefix("/dl").Handler(monkey(publicDlHandler, "/api/public/dl/")).Methods("GET")
+	public.PathPrefix("/dl").Handler(monkey(downloads.issueHandler, "/api/public/dl/")).Methods("POST")
 	public.PathPrefix("/share").Handler(monkey(publicShareHandler, "/api/public/share/")).Methods("GET")
 
 	return stripPrefix(server.BaseURL, r), nil

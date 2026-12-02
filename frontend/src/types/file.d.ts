@@ -17,7 +17,7 @@ interface Resource extends ResourceBase {
   numFiles: number;
   sorting: Sorting;
   hash?: string;
-  token?: string;
+  hasPassword?: boolean;
   index: number;
   subtitles?: string[];
   content?: string;

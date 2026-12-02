@@ -32,44 +32,43 @@ export async function fetch(url: string, password: string = "") {
   return data;
 }
 
-export function download(
+export function getSelectionDownloadURL(
   format: DownloadFormat,
   hash: string,
-  token: string,
   ...files: string[]
 ) {
-  let url = `${baseURL}/api/public/dl/${hash}`;
-
-  if (files.length === 1) {
-    url += files[0] + "?";
-  } else {
-    let arg = "";
-
-    for (const file of files) {
-      arg += file + ",";
-    }
-
-    arg = arg.substring(0, arg.length - 1);
-    arg = encodeURIComponent(arg);
-    url += `/?files=${arg}&`;
-  }
-
-  if (format) {
-    url += `algo=${format}&`;
-  }
-
-  if (token) {
-    url += `token=${token}&`;
-  }
-
-  window.open(url);
+  const path = files.length === 1 ? files[0] : "/";
+  return createURL(`api/public/dl/${hash}${path}`, {
+    ...(files.length > 1 && { files: files.map(encodeURIComponent).join(",") }),
+    ...(format && { algo: format }),
+  });
 }
 
-export function getDownloadURL(res: Resource, inline = false) {
-  const params = {
+export function getDownloadURL(
+  res: Pick<Resource, "hash" | "path">,
+  inline = false
+) {
+  return createURL("api/public/dl/" + res.hash + res.path, {
     ...(inline && { inline: "true" }),
-    ...(res.token && { token: res.token }),
-  };
+  });
+}
 
-  return createURL("api/public/dl/" + res.hash + res.path, params);
+export async function authorizeDownloadURL(
+  url: string,
+  password: string,
+  signal?: AbortSignal
+) {
+  const target = new URL(url);
+  const res = await fetchURL(
+    target.pathname.slice(baseURL.length) + target.search,
+    {
+      method: "POST",
+      headers: { "X-SHARE-PASSWORD": encodeURIComponent(password) },
+      signal,
+    },
+    false
+  );
+  const { ticket } = await res.json();
+  target.searchParams.set("ticket", ticket);
+  return target.toString();
 }

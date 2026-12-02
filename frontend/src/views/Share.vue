@@ -11,7 +11,7 @@
         :counter="fileStore.selectedCount"
       />
       <button
-        v-if="isSingleFile()"
+        v-if="!req?.hasPassword && isSingleFile()"
         class="action copy-clipboard"
         :aria-label="t('buttons.copyDownloadLinkToClipboard')"
         :data-title="t('buttons.copyDownloadLinkToClipboard')"
@@ -109,7 +109,8 @@
           <div class="share__box__element share__box__center">
             <a
               target="_blank"
-              :href="link"
+              :href="req.hasPassword ? shareLink : link"
+              @click="followDownload($event, link)"
               class="button button--flat"
               style="height: 4em"
             >
@@ -120,7 +121,8 @@
             </a>
             <a
               target="_blank"
-              :href="inlineLink"
+              :href="req.hasPassword ? shareLink : inlineLink"
+              @click="followDownload($event, inlineLink, true)"
               class="button button--flat"
               v-if="!req.isDir"
             >
@@ -131,13 +133,17 @@
             </a>
             <qrcode-vue
               v-if="req.isDir"
-              :value="link"
+              :value="req.hasPassword ? shareLink : link"
               :size="100"
               level="M"
             ></qrcode-vue>
           </div>
           <div v-if="!req.isDir" class="share__box__element share__box__center">
-            <qrcode-vue :value="link" :size="200" level="M"></qrcode-vue>
+            <qrcode-vue
+              :value="req.hasPassword ? shareLink : link"
+              :size="200"
+              level="M"
+            ></qrcode-vue>
           </div>
           <div
             v-if="req.isDir"
@@ -153,9 +159,11 @@
           >
             <a
               target="_blank"
-              :href="raw"
+              :href="req.hasPassword ? shareLink : raw"
+              @click="followDownload($event, previewURL, true)"
               class="button button--flat"
               v-if="
+                raw &&
                 !fileStore.multiple &&
                 fileStore.selectedCount === 1 &&
                 req.items[fileStore.selected[0]].type === 'image'
@@ -170,6 +178,7 @@
             </a>
             <div
               v-else-if="
+                raw &&
                 fileStore.multiple &&
                 fileStore.selectedCount === 1 &&
                 req.items[fileStore.selected[0]].type === 'audio'
@@ -206,22 +215,30 @@
                 id="myaudio"
                 ref="audio"
                 :src="raw"
+                preload="metadata"
                 controls
                 :autoplay="tag"
               ></audio>
             </div>
             <video
               v-else-if="
+                raw &&
                 !fileStore.multiple &&
                 fileStore.selectedCount === 1 &&
                 req.items[fileStore.selected[0]].type === 'video'
               "
               style="height: 12em; padding: 0; margin: 0"
               :src="raw"
+              preload="metadata"
               controls
             >
               Sorry, your browser doesn't support embedded videos, but don't
-              worry, you can <a :href="raw">download it</a>
+              worry, you can
+              <a
+                :href="req.hasPassword ? shareLink : raw"
+                @click="followDownload($event, previewURL, true)"
+                >download it</a
+              >
               and watch it with your favorite video player!
             </video>
             <i
@@ -325,7 +342,7 @@ const showLimit = ref<number>(100);
 const password = ref<string>("");
 const attemptedPasswordLogin = ref<boolean>(false);
 const hash = ref<string>("");
-const token = ref<string>("");
+const raw = ref("");
 const audio = ref<HTMLAudioElement>();
 const tag = ref<boolean>(false);
 
@@ -357,13 +374,44 @@ const icon = computed(() => {
 });
 
 const link = computed(() => (req.value ? api.getDownloadURL(req.value) : ""));
-const raw = computed(() => {
-  if (!req.value || !req.value.items[fileStore.selected[0]]) return "";
-  return createURL(
-    `api/public/dl/${hash.value}${req.value.items[fileStore.selected[0]].path}`,
-    { token: token.value }
-  );
+const shareLink = computed(() => createURL(`share/${hash.value}`));
+const previewURL = computed(() => {
+  if (!req.value?.isDir || fileStore.selectedCount !== 1) return "";
+  const item = req.value.items[fileStore.selected[0]];
+  if (!item) return "";
+  const canPreview = fileStore.multiple
+    ? item.type === "audio"
+    : item.type === "image" || item.type === "video";
+  return canPreview
+    ? api.getDownloadURL(
+        { hash: hash.value, path: item.path },
+        !!req.value.hasPassword
+      )
+    : "";
 });
+watch(
+  () => [previewURL.value, req.value?.hasPassword] as const,
+  async ([url, protectedShare], _, onCleanup) => {
+    const controller = new AbortController();
+    onCleanup(() => controller.abort());
+    raw.value = "";
+    try {
+      const source =
+        url && protectedShare
+          ? await api.authorizeDownloadURL(
+              url,
+              password.value,
+              controller.signal
+            )
+          : url;
+      if (!controller.signal.aborted) raw.value = source;
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        $showError(err instanceof Error ? err : String(err));
+      }
+    }
+  }
+);
 const inlineLink = computed(() =>
   req.value ? api.getDownloadURL(req.value, true) : ""
 );
@@ -415,8 +463,6 @@ const fetchData = async () => {
     const file = await api.fetch(url, password.value);
     file.hash = hash.value;
 
-    token.value = file.token || "";
-
     fileStore.updateRequest(file);
     document.title = `${file.name} - ${document.title}`;
   } catch (err) {
@@ -446,15 +492,40 @@ const isSingleFile = () =>
   fileStore.selectedCount === 1 &&
   !req.value?.items[fileStore.selected[0]].isDir;
 
+const openDownload = async (url: string, inline = false) => {
+  if (!req.value?.hasPassword) {
+    window.open(url);
+    return;
+  }
+  // Open the tab during the click, before the credential request completes.
+  const tab = inline ? window.open("about:blank", "_blank") : null;
+  if (tab) tab.opener = null;
+  try {
+    const authorized = await api.authorizeDownloadURL(url, password.value);
+    if (tab) tab.location.replace(authorized);
+    else window.location.assign(authorized);
+  } catch (err) {
+    tab?.close();
+    $showError(err instanceof Error ? err : String(err));
+  }
+};
+
+const followDownload = (event: MouseEvent, url: string, inline = false) => {
+  if (!req.value?.hasPassword) return;
+  event.preventDefault();
+  void openDownload(url, inline);
+};
+
 const download = () => {
   if (!req.value) return false;
 
   if (isSingleFile()) {
-    api.download(
-      null,
-      hash.value,
-      token.value,
-      req.value.items[fileStore.selected[0]].path
+    void openDownload(
+      api.getSelectionDownloadURL(
+        null,
+        hash.value,
+        req.value.items[fileStore.selected[0]].path
+      )
     );
     return true;
   }
@@ -471,7 +542,9 @@ const download = () => {
         files.push(req.value.items[i].path);
       }
 
-      api.download(format, hash.value, token.value, ...files);
+      void openDownload(
+        api.getSelectionDownloadURL(format, hash.value, ...files)
+      );
       return true;
     },
   });

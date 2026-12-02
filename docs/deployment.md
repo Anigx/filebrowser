@@ -24,6 +24,20 @@ provenance, use a version tag or pin the index digest. Choosing `latest` does no
 update a running container by itself; pulling and redeploying, including any
 automatic updates, is an operator decision.
 
+### Password-protected share links after upgrading
+
+Previously copied direct download or preview links containing `?token=…` for a
+password-protected share stop working after the upgrade. Send the original
+`/share/<hash>` page link instead. Recipients can enter the existing password
+and start a new download or preview from that page. Direct links for shares
+without a password keep working.
+
+Password-protected downloads and previews use a one-use ticket valid for up to
+60 seconds. Browser media seeking and download resumption use a separate
+HttpOnly cookie scoped to that transfer, valid for up to one hour. If the
+server restarts before a ticket is used, start the download again from the
+share page.
+
 ## Build from this checkout
 
 Requirements: Docker Engine with BuildKit and Docker Compose v2 or newer. Run

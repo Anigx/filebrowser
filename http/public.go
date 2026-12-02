@@ -1,7 +1,7 @@
 package fbhttp
 
 import (
-	"crypto/subtle"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"net/url"
@@ -14,16 +14,30 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-var withHashFile = func(fn handleFunc) handleFunc {
+func withHashFile(download bool, fn handleFunc) handleFunc {
 	return func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
 		id, ifPath := ifPathWithName(r)
 		link, err := d.store.Share.GetByHash(id)
 		if err != nil {
 			return errToStatus(err), err
 		}
-		status, err := authenticateShareRequest(r, link)
-		if status != 0 || err != nil {
-			return status, err
+		if link.PasswordHash != "" {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			if ticket := r.URL.Query().Get(shareTicketParam); download && ticket != "" {
+				if d.shareDownloads == nil || len(ticket) != base64.RawURLEncoding.EncodedLen(32) {
+					return http.StatusUnauthorized, nil
+				}
+				target := shareDownloadTarget(r, link.Hash, ifPath)
+				if d.shareDownloads.take(ticket, target) {
+					d.shareDownloadTicket, d.shareDownloadTarget = ticket, target
+				} else if !d.shareDownloads.allowRetry(r, d.settings.Key, ticket, target) {
+					return http.StatusUnauthorized, nil
+				}
+			} else if status, err := authenticateSharePassword(r, link); status != 0 || err != nil {
+				return status, err
+			}
+			d.shareHasPassword = true
 		}
 
 		user, err := d.store.Users.Get(d.server.Root, d.server.FollowExternalSymlinks, link.UserID)
@@ -46,7 +60,6 @@ var withHashFile = func(fn handleFunc) handleFunc {
 			ReadHeader: d.server.TypeDetectionByHeader,
 			CalcImgRes: d.server.TypeDetectionByHeader,
 			Checker:    d,
-			Token:      link.Token,
 		})
 		if err != nil {
 			return errToStatus(err), err
@@ -88,7 +101,6 @@ var withHashFile = func(fn handleFunc) handleFunc {
 			Modify:  d.user.Perm.Modify,
 			Expand:  true,
 			Checker: d,
-			Token:   link.Token,
 		})
 		if err != nil {
 			return errToStatus(err), err
@@ -122,40 +134,41 @@ func ifPathWithName(r *http.Request) (id, filePath string) {
 	}
 }
 
-var publicShareHandler = withHashFile(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
+var publicShareHandler = withHashFile(false, func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
 	file := d.raw.(*files.FileInfo)
 
 	if file.IsDir {
 		file.Sorting = files.Sorting{By: "name", Asc: false}
 		file.ApplySort()
-		return renderJSON(w, r, file)
 	}
 
-	return renderJSON(w, r, file)
+	return renderJSON(w, r, struct {
+		*files.FileInfo
+		HasPassword bool `json:"hasPassword,omitempty"`
+	}{file, d.shareHasPassword})
 })
 
-var publicDlHandler = withAudit(describePublicDownload, withHashFile(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
+var publicDlHandler = withAudit(describePublicDownload, withHashFile(true, func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
 	file := d.raw.(*files.FileInfo)
 	if !file.IsDir {
-		return rawFileHandler(w, r, file)
+		cacheControl := "private"
+		if d.shareHasPassword {
+			cacheControl = "no-store"
+		}
+		if d.shareDownloadTicket != "" {
+			d.shareDownloads.setRetryCookie(w, r, d)
+		}
+		return rawFileHandler(w, r, file, cacheControl)
 	}
 
 	return rawDirHandler(w, r, d, file)
 }))
 
-func authenticateShareRequest(r *http.Request, l *share.Link) (int, error) {
-	if l.PasswordHash == "" {
-		return 0, nil
-	}
-
-	if subtle.ConstantTimeCompare([]byte(r.URL.Query().Get("token")), []byte(l.Token)) == 1 {
-		return 0, nil
-	}
-
+func authenticateSharePassword(r *http.Request, l *share.Link) (int, error) {
 	password := r.Header.Get("X-SHARE-PASSWORD")
 	password, err := url.QueryUnescape(password)
 	if err != nil {
-		return 0, err
+		return http.StatusUnauthorized, nil
 	}
 	if password == "" {
 		return http.StatusUnauthorized, nil
