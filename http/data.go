@@ -79,8 +79,9 @@ func (d *data) CheckRules(path string) bool {
 	// An in-scope symlink can name a different virtual path than its lexical
 	// spelling. Authorizing only the spelling would let /alias bypass a deny
 	// rule for /protected/target. Check the resolved path as well when it maps
-	// back into this filesystem's root. Paths that do not exist yet have only
-	// their lexical path checked, using the case mode of their existing parent.
+	// back into this filesystem's root. A target that does not exist yet is
+	// resolved through its deepest existing ancestor, so creating or writing
+	// below an alias is checked against the tree the object will land in.
 	if resolved, ok := d.resolvedRulePath(path); ok && resolved != slashClean(path) {
 		return d.checkRulePath(resolved)
 	}
@@ -127,11 +128,14 @@ func (d *data) matchRules(path string) bool {
 	return allow
 }
 
-// resolvedRulePath returns the resolved virtual path for an existing target
-// below the current filesystem root. It intentionally ignores targets outside
-// that root: their authorization is governed by the explicit
-// FollowExternalSymlinks configuration and they cannot be represented by a
-// user-scope rule path.
+// resolvedRulePath returns the resolved virtual path for name below the current
+// filesystem root. name does not have to exist: the deepest existing ancestor is
+// resolved, following symlinks, and the components below it that do not exist
+// yet are appended lexically. This is what makes a creation target below an
+// in-scope symlink alias subject to the rules of the tree it will actually be
+// created in. It intentionally ignores targets outside the root: their
+// authorization is governed by the explicit FollowExternalSymlinks configuration
+// and they cannot be represented by a user-scope rule path.
 func (d *data) resolvedRulePath(name string) (string, bool) {
 	base := files.BasePath(d.user.Fs)
 	if base == nil {
@@ -142,10 +146,27 @@ func (d *data) resolvedRulePath(name string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	target, err := filepath.EvalSymlinks(afero.FullBaseFsPath(base, name))
-	if err != nil {
-		return "", false
+
+	target := afero.FullBaseFsPath(base, name)
+	var missing []string
+	for {
+		resolved, resolveErr := filepath.EvalSymlinks(target)
+		if resolveErr == nil {
+			for i := len(missing) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, missing[i])
+			}
+			target = resolved
+			break
+		}
+
+		parent := filepath.Dir(target)
+		if parent == target {
+			return "", false
+		}
+		missing = append(missing, filepath.Base(target))
+		target = parent
 	}
+
 	rel, err := filepath.Rel(root, target)
 	if err != nil || rel == ".." || filepath.IsAbs(rel) || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", false
