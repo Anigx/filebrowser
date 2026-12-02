@@ -43,7 +43,8 @@
       "copy": "Kopieren",
       "delete": "Löschen",
       "login": "Anmeldung",
-      "logout": "Abmeldung"
+      "logout": "Abmeldung",
+      "user-update": "Konto aktualisiert"
     }
   },
   "securityKeys": {
@@ -57,9 +58,13 @@
     "waiting": "Warte auf Bestätigung …",
     "loading": "Sicherheitsschlüssel werden geladen …",
     "empty": "Es sind keine Sicherheitsschlüssel registriert.",
-    "active": "Dieses Konto nutzt bei der Anmeldung zuerst einen Sicherheitsschlüssel.",
+    "keyRequired": "Die Anmeldung erfordert einen Sicherheitsschlüssel. Die Passwortanmeldung ist deaktiviert.",
+    "passwordAllowed": "Dieses Konto kann sich mit einem Sicherheitsschlüssel oder einem Passwort anmelden.",
+    "allowPassword": "Passwortanmeldung erlauben",
+    "requireKey": "Sicherheitsschlüssel verlangen",
+    "policyHint": "Bestätige deinen Sicherheitsschlüssel, um die Anmeldemethode für dieses Konto zu ändern.",
     "backup": "Registriere einen Ersatzschlüssel für den Fall, dass du deinen Hauptschlüssel verlierst.",
-    "replacesPassword": "Dein aktuelles Passwort bleibt als Fallback gültig. Verwende ein starkes, einzigartiges Passwort.",
+    "replacesPassword": "Der erste Sicherheitsschlüssel deaktiviert die Passwortanmeldung und meldet dich ab. Nach der erneuten Anmeldung kannst du einen Ersatzschlüssel registrieren.",
     "label": "Name des Schlüssels",
     "add": "Sicherheitsschlüssel registrieren",
     "remove": "Schlüssel entfernen",
@@ -69,17 +74,17 @@
     "confirmRemove": "Bestätige deine Anmeldemethode, um diesen Schlüssel zu entfernen.",
     "confirmReset": "Neues Passwort setzen und Schlüssel entfernen",
     "signIn": "Mit Sicherheitsschlüssel anmelden",
-    "unsupportedLogin": "Dieser Browser unterstützt keine Sicherheitsschlüssel. Melde dich mit deinem Passwort an oder wechsle zu einem unterstützten Browser.",
+    "unsupportedLogin": "Dieser Browser unterstützt keine Sicherheitsschlüssel. Wenn dein Konto einen Schlüssel erfordert, wechsle zu einem unterstützten Browser.",
     "retry": "Erneut versuchen",
     "startFailed": "Die Anmeldung mit dem Sicherheitsschlüssel konnte nicht gestartet werden. Versuche es erneut.",
     "fallbackPassword": "Fallback-Passwort",
     "setFallbackPassword": "Fallback-Passwort einrichten",
     "changeFallbackPassword": "Fallback-Passwort ändern",
-    "fallbackPasswordHint": "Hinterlege ein starkes Passwort als Fallback für den Fall, dass du deinen Schlüssel verlierst.",
+    "fallbackPasswordHint": "Das Setzen eines Passworts aktiviert die Passwortanmeldung nicht. Verwende ein starkes, einzigartiges Passwort.",
     "fallbackActive": "Ein Fallback-Passwort ist eingerichtet.",
     "fallbackMissing": "Für dieses Konto ist noch kein Fallback-Passwort eingerichtet.",
     "confirmFallback": "Bestätige deinen Sicherheitsschlüssel, um das Fallback-Passwort zu setzen.",
-    "confirmRemoveAll": "Bestätige deine Anmeldemethode, um alle Schlüssel zu entfernen. Das Fallback-Passwort bleibt gültig.",
+    "confirmRemoveAll": "Bestätige deine Anmeldemethode, um alle Schlüssel zu entfernen und die Anmeldung mit dem gespeicherten Passwort zu erlauben.",
     "removeAll": "Alle Schlüssel entfernen"
   },
   "buttons": {

@@ -1,4 +1,5 @@
 interface IUser {
+  requireSecurityKey?: boolean;
   id: number;
   username: string;
   password: string;

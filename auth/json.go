@@ -63,9 +63,10 @@ func (a JSONAuth) AuthWithRateLimit(r *http.Request, usr users.Store, srv *setti
 
 	u, err := usr.Get(srv.Root, srv.FollowExternalSymlinks, cred.Username)
 
-	// Legacy key-only accounts must not authenticate with any password.
+	// Do the same bcrypt work for missing accounts and blocked password logins.
+	passwordAllowed := err == nil && !u.KeyOnly && !u.RequireSecurityKey
 	hash := dummyHash
-	if err == nil && !u.KeyOnly {
+	if passwordAllowed {
 		hash = u.Password
 	}
 
@@ -73,7 +74,7 @@ func (a JSONAuth) AuthWithRateLimit(r *http.Request, usr users.Store, srv *setti
 		return nil, os.ErrPermission
 	}
 
-	if err != nil || u.KeyOnly {
+	if !passwordAllowed {
 		return nil, os.ErrPermission
 	}
 

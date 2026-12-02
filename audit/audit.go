@@ -9,14 +9,15 @@ import (
 
 // Audit actions. They are stored verbatim and shown by the frontend.
 const (
-	ActionLogin    = "login"
-	ActionLogout   = "logout"
-	ActionUpload   = "upload"
-	ActionDownload = "download"
-	ActionMkdir    = "mkdir"
-	ActionRename   = "rename"
-	ActionCopy     = "copy"
-	ActionDelete   = "delete"
+	ActionLogin      = "login"
+	ActionLogout     = "logout"
+	ActionUpload     = "upload"
+	ActionDownload   = "download"
+	ActionMkdir      = "mkdir"
+	ActionRename     = "rename"
+	ActionCopy       = "copy"
+	ActionDelete     = "delete"
+	ActionUserUpdate = "user-update"
 )
 
 // DefaultMaxEntries bounds the number of stored entries. Older entries are
@@ -100,7 +101,7 @@ func (f Filter) Matches(e *Entry) bool {
 func ValidAction(action string) bool {
 	switch action {
 	case ActionLogin, ActionLogout, ActionUpload, ActionDownload,
-		ActionMkdir, ActionRename, ActionCopy, ActionDelete:
+		ActionMkdir, ActionRename, ActionCopy, ActionDelete, ActionUserUpdate:
 		return true
 	default:
 		return false

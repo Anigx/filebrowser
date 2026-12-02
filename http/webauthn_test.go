@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"github.com/go-webauthn/webauthn/webauthn"
+	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/require"
 
+	"github.com/filebrowser/filebrowser/v2/audit"
 	"github.com/filebrowser/filebrowser/v2/auth"
 	"github.com/filebrowser/filebrowser/v2/settings"
 	"github.com/filebrowser/filebrowser/v2/storage"
@@ -252,27 +254,53 @@ func TestWebAuthnSetFallbackPassword(t *testing.T) {
 
 	a := &securityKeyAuth{origin: "http://localhost:8000", cache: newKeyChallengeCache()}
 	server := &settings.Server{Root: t.TempDir()}
+	auditRecorder := audit.NewRecorder(st.Audit)
+	t.Cleanup(auditRecorder.Close)
 	call := func(fn handleFunc, token, body string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodPost, "/", bytes.NewBufferString(body))
 		r.Header.Set("X-Auth", token)
 		r.Header.Set("Content-Type", "application/json")
-		handle(fn, "", st, server).ServeHTTP(w, r)
+		handle(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
+			d.keyAuth = a
+			return fn(w, r, d)
+		}, "", st, server, auditRecorder).ServeHTTP(w, r)
 		return w
 	}
 	login := func(username, password string) *httptest.ResponseRecorder {
 		return call(loginHandler(time.Hour), "", `{"username":"`+username+`","password":"`+password+`"}`)
 	}
-	signedIn := login(actor.Username, "initial-fallback")
-	require.Equal(t, http.StatusOK, signedIn.Code)
-	targetLogin := login(target.Username, "initial-fallback")
-	require.Equal(t, http.StatusOK, targetLogin.Code)
+	unknown := login("missing", "initial-fallback")
+	require.Equal(t, http.StatusForbidden, unknown.Code)
+	require.Empty(t, unknown.Result().Cookies())
+	plain := &users.User{Username: "password-only", Password: actor.Password}
+	require.NoError(t, st.Users.Save(plain))
+	for _, response := range []*httptest.ResponseRecorder{
+		login(target.Username, "initial-fallback"),
+		login(target.Username, "wrong-password"),
+		login(plain.Username, "wrong-password"),
+	} {
+		require.Equal(t, unknown.Code, response.Code)
+		require.Equal(t, unknown.Body.String(), response.Body.String())
+		require.Equal(t, unknown.Result().Header, response.Result().Header)
+	}
+	issueToken := func(id uint) string {
+		user, err := st.Users.Get("", false, id)
+		require.NoError(t, err)
+		require.True(t, user.RequireSecurityKey)
+		w := httptest.NewRecorder()
+		status, err := printToken(w, &data{store: st, settings: set}, user, time.Hour, "")
+		require.NoError(t, err)
+		require.Zero(t, status)
+		return w.Body.String()
+	}
+	signedIn, targetLogin := issueToken(actor.ID), issueToken(target.ID)
 	var sessionID string
 	protected := withUser(func(_ http.ResponseWriter, _ *http.Request, d *data) (int, error) {
 		sessionID = d.sessionID
 		return http.StatusNoContent, nil
 	})
-	require.Equal(t, http.StatusNoContent, call(protected, signedIn.Body.String(), "").Code)
+	require.Equal(t, http.StatusNoContent, call(protected, signedIn, "").Code)
 	actorState, err := st.SecurityKeys.Get(actor.ID)
 	require.NoError(t, err)
 	change := a.guard(withUser(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
@@ -280,7 +308,7 @@ func TestWebAuthnSetFallbackPassword(t *testing.T) {
 		return a.setFallbackPassword(w, r, d)
 	}), false)
 	submit := func(proof, password string) *httptest.ResponseRecorder {
-		return call(change, signedIn.Body.String(), `{"proof":"`+proof+`","newPassword":"`+password+`"}`)
+		return call(change, signedIn, `{"proof":"`+proof+`","newPassword":"`+password+`"}`)
 	}
 	mint := func(action string, epoch uint64) string {
 		proof, err := a.cache.put(keyChallenge{
@@ -299,15 +327,42 @@ func TestWebAuthnSetFallbackPassword(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, result.Code)
 	require.Equal(t, "no-store", result.Header().Get("Cache-Control"))
 	require.Equal(t, http.StatusForbidden, submit(proof, "another-fallback").Code)
-	require.Equal(t, http.StatusUnauthorized, call(protected, targetLogin.Body.String(), "").Code)
+	require.Equal(t, http.StatusUnauthorized, call(protected, targetLogin, "").Code)
 	require.Equal(t, http.StatusForbidden, login(target.Username, "initial-fallback").Code)
-	require.Equal(t, http.StatusOK, login(target.Username, "next-fallback").Code)
+	require.Equal(t, http.StatusForbidden, login(target.Username, "next-fallback").Code)
 	state, err := st.SecurityKeys.Get(target.ID)
 	require.NoError(t, err)
 	require.True(t, state.PasswordFallback)
 	require.Empty(t, state.RetiredHash)
 	require.Len(t, state.Keys, 1)
 	require.EqualValues(t, 2, state.Epoch)
+
+	updatePolicy := func(token, proof string, id uint, requireKey bool) int {
+		body := fmt.Sprintf(`{"what":"user","which":["requireSecurityKey"],"data":{"id":%d,"requireSecurityKey":%t},"proof":%q,"current_password":"next-fallback"}`,
+			id, requireKey, proof)
+		return call(func(w http.ResponseWriter, r *http.Request, d *data) (int, error) {
+			r.Method = http.MethodPut
+			r = mux.SetURLVars(r, map[string]string{"id": fmt.Sprint(id)})
+			return userPutHandler(w, r, d)
+		}, token, body).Code
+	}
+	targetLogin = issueToken(target.ID)
+	require.Equal(t, http.StatusForbidden, updatePolicy(targetLogin, "", target.ID, false))
+	require.Equal(t, http.StatusForbidden, updatePolicy(targetLogin, "", actor.ID, false))
+	require.Equal(t, http.StatusForbidden, updatePolicy(signedIn, "", target.ID, false))
+	require.Equal(t, http.StatusForbidden, updatePolicy(signedIn, mint("update-user", 2), target.ID, false))
+	require.Equal(t, http.StatusOK, updatePolicy(signedIn, mint("update-key-requirement", 2), target.ID, false))
+	require.Equal(t, http.StatusUnauthorized, call(protected, targetLogin, "").Code)
+	require.Equal(t, http.StatusOK, login(target.Username, "next-fallback").Code)
+	require.Equal(t, http.StatusForbidden, login(target.Username, "initial-fallback").Code)
+	auditRecorder.Close()
+	page, err := st.Audit.List(audit.Filter{Action: audit.ActionUserUpdate})
+	require.NoError(t, err)
+	require.Len(t, page.Entries, 1)
+	require.True(t, page.Entries[0].Success)
+	require.Equal(t, actor.ID, page.Entries[0].UserID)
+	require.Equal(t, target.Username, page.Entries[0].Path)
+	require.Equal(t, "allow-password-login", page.Entries[0].Destination)
 }
 
 func enrollTestKey(t *testing.T, st *storage.Storage, user *users.User) {
