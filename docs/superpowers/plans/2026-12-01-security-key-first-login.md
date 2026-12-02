@@ -194,6 +194,8 @@ After <code>securityKey</code>, the key flow is attempted **once automatically**
 
 ### 4.1 Recommendation: new lightweight endpoint
 
+> **Outdated:** <code>/login/method</code> now answers uniformly with <code>{"method":"securityKey"}</code> without looking up an account. The <code>securityKey</code>/<code>password</code> contract below no longer describes the current behavior.
+
 **<code>POST /api/webauthn/login/method</code>**
 
 Request:
@@ -368,6 +370,8 @@ The method endpoint makes key accounts easier to find; an attacker could then ca
 
 ### 5.10 Residual-risk table
 
+> **Outdated:** the <code>/login/method</code> row below no longer reflects the current behavior: the endpoint now answers uniformly and no longer looks up an account.
+
 | Risk | Assessment | Measure |
 | --- | --- | --- |
 | Enrollment enumeration via <code>/login/method</code> | medium/low | same response for unknown/no key, rate limits, no metadata, docs |
@@ -415,8 +419,8 @@ The method endpoint makes key accounts easier to find; an attacker could then ca
 
 **<code>http/webauthn.go</code>**
 
-- <code>loginStart</code>: <code>!account.KeyOnly</code> → <code>len(state.Keys) == 0</code>; the epoch check remains.
-- <code>assertion</code>: remove <code>!user.KeyOnly</code>; instead check <code>len(state.Keys) == 0</code> and epoch.
+- <code>loginStart</code>: <code>!account.KeyOnly</code> → <code>!account.HasSecurityKeys</code>; login continues only for accounts with security keys. The pre-existing <code>len(state.Keys) == 0</code> check (together with the epoch check) rejects the request.
+- <code>assertion</code>: <code>!user.KeyOnly</code> → <code>!user.HasSecurityKeys</code>; login continues only for users with security keys. The epoch check remains, and <code>len(state.Keys) == 0</code> also rejects.
 - <code>verifyStart</code>: <code>!d.user.KeyOnly</code> → <code>!d.user.HasSecurityKeys</code>.
 - <code>fresh</code>: key accounts only with proof; accounts without keys with password. The fallback password authorizes no key/account change.
 - <code>registerStart</code>: <code>d.user.LockPassword &amp;&amp; !d.user.KeyOnly</code> → <code>d.user.LockPassword &amp;&amp; !d.user.HasSecurityKeys</code> (lock still prevents initial setup, not adding a backup key).
