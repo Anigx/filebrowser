@@ -36,6 +36,7 @@ severity and wording are owned by the upstream GitHub advisory records.
 | [GHSA-v7vv-5wj2-gfcj](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-v7vv-5wj2-gfcj) | Persists per-token JTI sessions, validates them on each request, supports single-token logout, atomic renewal rotation, and user session epochs. | `TestJWTSessionLogoutAndRenewalRotation` and `TestSessionsPersistAndRotateAtomically` |
 | [GHSA-xqp3-jq6g-x3qm](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-xqp3-jq6g-x3qm) | Accepts proxy-auth identity headers only from explicitly configured peer IP/CIDR ranges. | `TestProxySessionExpiryAndReauthentication` in `http/auth_test.go` checks login from trusted and untrusted peers with the identity header. |
 | [GHSA-6759-996p-gpj6](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-6759-996p-gpj6) | Selbstregistrierung erfordert `createUserDir` und leitet den Scope unabhängig von `defaults.scope` aus dem Benutzerverzeichnis ab. Admin- und Ausführungsrechte bleiben aus. | `TestSignupScopeContainment` und `TestSignupRejectsCollidingNormalizedScope` in `http/auth_test.go` |
+| [GHSA-cm2r-rg7r-p7gg](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-cm2r-rg7r-p7gg) | Limits password login attempts per direct peer IP and normalized username, including unknown names, with HTTP 429 and `Retry-After` even without WebAuthn or CAPTCHA. A successful password login resets the account budget. | `TestPasswordLoginBudget` and `TestPasswordLoginBudgetNameTableCapacity` in `http/login_attempts_test.go` |
 
 ## Command and hook execution
 
@@ -94,14 +95,22 @@ misleading.
   needs a list of allowed credential IDs (`allowCredentials`). Within the
   rate limits and after the optional CAPTCHA verification, callers can
   therefore still tell whether an account has enrolled keys.
-- The legacy method endpoint and password login each apply a budget of 10 requests/minute
-  per peer IP and 20/minute per tracked normalized username on WebAuthn
-  instances. When the username table is full, an untracked name is subject
-  only to the peer IP budget. The IP is the direct peer, so clients behind
-  a shared reverse proxy share its budget.
-  When the peer table is full, untracked peers receive smaller shared budgets
-  in fixed buckets; a shared bucket can still be exhausted. Monitor 429 rates.
-  Login ceremonies retain their separate IP budget and allow at most
+- Password login allows 10 attempts per minute per direct peer IP and 20 per
+  minute per normalized username, regardless of WebAuthn or CAPTCHA. A successful
+  password login clears the username budget; it still uses one peer attempt.
+  When the bounded username table is full, previously untracked names receive
+  HTTP 429 with `Retry-After` until a slot is available. When the peer table is
+  full, untracked peers use smaller shared budgets in fixed buckets.
+  Forwarded IP headers and trusted-proxy settings do not change the rate-limit
+  key. Clients whose connections arrive from the same reverse proxy or NAT
+  share the peer budget and may receive HTTP 429 because of other users'
+  attempts. Review the proxy topology and rate limits for the expected login
+  traffic and monitor HTTP 429 rates.
+- On WebAuthn instances, the legacy method endpoint retains its own budget of
+  10 requests per minute per direct peer IP and 20 per tracked normalized
+  username. When its username table is full, untracked names are limited only
+  by the peer budget. Its peer table uses the same smaller shared budgets when
+  full. Login ceremonies retain their separate IP budget and allow at most
   8 outstanding challenges per account, 2 from the same peer. A retry from
   that peer replaces its oldest challenge. The server sees the direct peer
   IP, so browsers sharing a NAT or reverse proxy can evict each other's

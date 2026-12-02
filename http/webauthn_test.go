@@ -147,21 +147,22 @@ func TestWebAuthnLoginMethod(t *testing.T) {
 
 func TestWebAuthnLoginBudgets(t *testing.T) {
 	cache := newKeyChallengeCache()
+	passwords := passwordLoginBudget{attempts: newLoginAttempts()}
 	now := time.Now()
 	cache.now = func() time.Time { return now }
 	for i := range 20 {
 		peer := fmt.Sprintf("192.0.2.%d:123", i)
 		require.True(t, cache.allowLookup(peer, " Alice "))
-		require.True(t, cache.allowLogin(peer, " Alice "))
+		require.Zero(t, passwords.take(peer, " Alice ", now))
 	}
 	require.False(t, cache.allowLookup("192.0.2.20:123", "alice"))
-	require.False(t, cache.allowLogin("192.0.2.20:123", "ALICE"))
-	for i := range keyChallengeLimit - 1 {
+	require.Positive(t, passwords.take("192.0.2.20:123", "ALICE", now))
+	for i := range attemptTableSize - 1 {
 		require.True(t, cache.allowLookup(fmt.Sprintf("peer-%d", i/10), fmt.Sprintf("user-%d", i)))
 	}
-	require.Len(t, cache.lookupAttempts.names, keyChallengeLimit)
+	require.Len(t, cache.lookupAttempts.names, attemptTableSize)
 	require.True(t, cache.allowLookup("another-peer", "another-user"))
-	require.Len(t, cache.lookupAttempts.names, keyChallengeLimit)
+	require.Len(t, cache.lookupAttempts.names, attemptTableSize)
 
 	challenge := keyChallenge{purpose: "login", actorID: 1, peer: "peer"}
 	first, err := cache.put(challenge, time.Minute)
@@ -187,32 +188,33 @@ func TestWebAuthnLoginBudgets(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, cache.entries, 1)
 	require.True(t, cache.allowLookup("192.0.2.20:123", "alice"))
-	require.True(t, cache.allowLogin("192.0.2.20:123", "alice"))
+	require.Zero(t, passwords.take("192.0.2.20:123", "alice", now))
 }
 
 func TestWebAuthnPeerRateLimitOverflow(t *testing.T) {
 	cache := newKeyChallengeCache()
+	passwords := passwordLoginBudget{attempts: newLoginAttempts()}
 	now := time.Now()
 	cache.now = func() time.Time { return now }
 	for _, tt := range []struct {
 		name  string
-		rate  *keyPeerAttempts
+		rate  *peerAttempts
 		allow func(string) bool
 		limit int
 	}{
 		{"lookup", &cache.lookupAttempts.peers, func(peer string) bool { return cache.allowLookup(peer, "") }, 10},
-		{"password", &cache.loginAttempts.peers, func(peer string) bool { return cache.allowLogin(peer, "") }, 10},
+		{"password", &passwords.attempts.peers, func(peer string) bool { return passwords.take(peer, "", now) == 0 }, 10},
 		{"ceremony", &cache.attempts, cache.allowAnonymous, 60},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			for i := range keyChallengeLimit {
+			for i := range attemptTableSize {
 				require.True(t, tt.allow(fmt.Sprintf("peer-%d", i)))
 			}
 			for range tt.limit / 5 {
 				require.True(t, tt.allow("new-peer"))
 			}
 			require.False(t, tt.allow("new-peer"))
-			require.Len(t, tt.rate.entries, keyChallengeLimit)
+			require.Len(t, tt.rate.entries, attemptTableSize)
 			for range tt.limit - 1 {
 				require.True(t, tt.allow("peer-0"))
 			}
@@ -226,7 +228,9 @@ func TestWebAuthnPeerRateLimitOverflow(t *testing.T) {
 
 func TestWebAuthnWhitespaceUsernameBudget(t *testing.T) {
 	cache := newKeyChallengeCache()
-	for _, allow := range []func(string, string) bool{cache.allowLookup, cache.allowLogin} {
+	passwords := passwordLoginBudget{attempts: newLoginAttempts()}
+	allowPassword := func(peer, name string) bool { return passwords.take(peer, name, time.Now()) == 0 }
+	for _, allow := range []func(string, string) bool{cache.allowLookup, allowPassword} {
 		for i := range 20 {
 			require.True(t, allow(fmt.Sprintf("peer-%d", i), " \t"))
 		}
