@@ -16,8 +16,8 @@ remain disabled unless their documented preconditions are met.
 
 ## Advisory-to-fix-to-test matrix
 
-The rows below are the published upstream advisories addressed by the fork
-commits `79e41df` through `a29e4df`. The regression evidence identifies the
+The rows below are published upstream advisories addressed by the fork.
+The regression evidence identifies the
 behavior exercised by tests; those tests must pass before a release. Advisory
 severity and wording are owned by the upstream GitHub advisory records.
 
@@ -26,6 +26,8 @@ severity and wording are owned by the upstream GitHub advisory records.
 | [GHSA-c4fr-5f24-4wrj](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-c4fr-5f24-4wrj) | Rejects directory uploads and never recursively cleans up a failed file write. | `TestResourcePostDirectoryDoesNotBypassDeletePermission` in `http/security_regression_test.go` |
 | [GHSA-7w29-q235-57m9](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-7w29-q235-57m9) | Evaluates rules for both an in-scope symlink alias and its resolved in-scope target. | `TestRuleDeniesInScopeSymlinkAliasToProtectedTarget` in `http/rules_path_test.go` |
 | [GHSA-39cx-23x9-5c8p](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-39cx-23x9-5c8p) | Requires server-side execution to be enabled and the user to have execute permission before WebSocket upgrade; bounds command input. | `TestCommandEndpointRejectsBeforeWebSocketUpgrade` in `http/security_regression_test.go` checks rejection with both execution gates disabled. The input bound is not covered by this test. |
+| [GHSA-jvpw-637p-h3pw](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-jvpw-637p-h3pw) | Event hook values are supplied exclusively through the environment. The runner rejects the legacy shell wrapper and variable interpolation into configured arguments. | `TestEventHookPassesLiteralValuesThroughEnvironment` and `TestEventHookRejectsLegacyInterpolation` in `runner/runner_test.go` |
+| [GHSA-8c9q-7855-wfxq](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-8c9q-7855-wfxq) | The command endpoint rejects legacy shell mode and checks the exact target executable against the user's allowlist before launching it with separate arguments. | `TestCommandEndpointRejectsLegacyShellMode` in `http/commands_test.go` |
 | [GHSA-448h-jr2h-3vhp](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-448h-jr2h-3vhp) | Limits subtitle/text conversion reads and checks for regular files before and after opening a source. | `TestSubtitleFileHandlerRejectsOversizedSource` and `TestSubtitleFileHandlerRejectsObjectReplacedAfterStat` in `http/security_regression_test.go` check the subtitle size limit and rejection of a source replaced by a directory before the handler opens it. |
 | [GHSA-8q5j-8wcr-8v2v](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-8q5j-8wcr-8v2v) | Skips FIFOs before opening them during archive creation (`http/raw.go`). | `TestRawArchiveSkipsFIFO` in `http/raw_fifo_unix_test.go` |
 | [GHSA-r6pg-pg54-rcr5](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-r6pg-pg54-rcr5) | Revokes public shares across users at or below the affected path before resource or TUS deletion. If revocation fails, the server logs the error, returns HTTP 500 and skips the filesystem deletion. | `TestResourceMutationsRevokeShares` and `TestResourceMutationsAbortOnShareRevocationError` (`delete`, `tus-delete`); `TestResourceShareRevocationThroughSymlinks`; `TestShareCreationRechecksPathAfterResourceDeletion` in `http/share_test.go` |

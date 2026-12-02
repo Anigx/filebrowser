@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -323,7 +324,9 @@ func tusPatchUpload(w http.ResponseWriter, r *http.Request, d *data, cache Uploa
 
 	if newOffset >= uploadLength {
 		cache.Complete(file.RealPath())
-		_ = d.RunHook(func() error { return nil }, "upload", r.URL.Path, "", d.user)
+		if err := d.RunHook(func() error { return nil }, "upload", r.URL.Path, "", d.user); err != nil {
+			log.Printf("completed TUS upload hook failed: %v", err)
+		}
 		d.recordEntry(r, audit.Entry{
 			Action:  audit.ActionUpload,
 			Path:    slashClean(r.URL.Path),

@@ -53,6 +53,35 @@ for copy, rename, upload, delete, and save. The interactive command UI remains
 limited to commands granted to the user. These controls decide *which* command
 may be requested; the external launcher decides whether it can safely execute.
 
+### Migrate legacy shell settings and event hooks
+
+The global `shell` wrapper is no longer supported for interactive commands or
+event hooks. A non-empty shell executable in that setting causes a configuration
+error. Clear it with `filebrowser config set --shell=""` against the instance
+database, or set `shell` to an empty array in the settings API.
+
+Interactive input is split into an executable and literal arguments. The
+executable must match an allowlist entry exactly; shell operators, substitutions,
+and redirects are not evaluated. Grant only programs whose user-controlled
+arguments cannot invoke other programs or interpret code.
+
+Configure event hooks as fixed executables or script files, with optional static
+arguments. Old `$FILE` or `${FILE}`-style substitutions in configured arguments
+are rejected, even when no global shell was configured. Move those references
+into the script file. File Browser sets `FILE` (the full file path),
+`DESTINATION` (the full destination path for copy and rename), `SCOPE`,
+`TRIGGER`, and `USERNAME` in its environment. Share hashes are not passed to
+event hooks. For example, configure `/opt/hooks/report-change` as the hook and
+put the following in that executable file:
+
+```sh
+#!/bin/sh
+exec /opt/bin/report-change -- "$FILE" "$DESTINATION" "$USERNAME"
+```
+
+Keep the script static and quote the values as arguments. Do not feed them
+through `eval` or use them to construct other shell source.
+
 Authentication hooks are especially sensitive because they process credentials.
 The hook command receives `USERNAME` and `PASSWORD` via its environment. Treat
 that launcher and hook implementation as authentication infrastructure: prevent
