@@ -257,7 +257,11 @@ type inaccessibleChildFs struct {
 }
 
 func (fs inaccessibleChildFs) Open(name string) (afero.File, error) {
-	file, err := fs.Fs.Open(name)
+	return fs.OpenFile(name, os.O_RDONLY, 0)
+}
+
+func (fs inaccessibleChildFs) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	file, err := fs.Fs.OpenFile(name, flag, perm)
 	if err != nil {
 		return nil, err
 	}
