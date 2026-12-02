@@ -6,27 +6,66 @@
 > normal file-management feature and must remain disabled unless there is a
 > separately reviewed operational requirement.
 
-## Safe default in this fork
+## Build-time gate
 
-The supplied Docker image deliberately contains **no execution sandbox launcher**.
-All execution paths — interactive commands, event hooks, and authentication hooks
-— call the same `runner.NewCommand` boundary. It refuses every command unless a
-valid `executionSandbox` setting is enabled. There is no raw `os/exec` fallback.
+This fork decides whether execution exists when the binary is built, not when a
+request arrives:
 
-Consequences for the standard Compose deployment:
+- The **standard build** (no build tags) contains no command runner, no event
+  hook runner, and no authentication hook runner. The process-execution
+  implementation and its `os/exec` boundary are not compiled into this binary.
+- The **exec sandbox build** uses `-tags exec_sandbox` and contains the previous
+  execution implementation, including the `executionSandbox` contract described
+  below.
 
-- `--disable-exec=false` alone does **not** enable command execution.
-- Adding a command in the UI or CLI does **not** enable command execution.
-- Enabling hook authentication without an independently provided sandbox causes
-  login to fail closed rather than running a host command.
-- There is intentionally no `EXECUTION_SANDBOX_*` environment variable in
-  Compose. The setting is persistent application state; a misleading runtime
-  variable must not appear to configure it.
+The supplied Docker image and the normal `go build ./...` / `task build` output
+are standard builds. Enabling execution there does not expose a partially
+working feature; it is rejected at the configuration, endpoint, or startup
+boundary with a message that the build lacks execution support.
 
-## When execution is genuinely required
+### What the standard build rejects
 
-Do not modify the standard image or Compose profile in place. Build a separate,
-explicitly named deployment image and assess it as privileged infrastructure.
+Without the tag, the following surfaces are not available:
+
+- **Interactive commands.** `GET /api/command` returns HTTP 403 before any
+  WebSocket upgrade. The response names the missing build tag instead of
+  attempting to start a process.
+- **Event hooks.** If the persisted settings contain a `before_*` or `after_*`
+  hook command, operations that would trigger the hook fail with a build-level
+  error. The operation is not silently performed while its configured hook is
+  skipped.
+- **Authentication hooks.** A hook-auth login fails with HTTP 403 and the
+  build-level error. Credentials are not passed to any process.
+- **Execution settings.** Adding a new hook command through
+  `filebrowser cmds add` or the settings API fails with a build-level error.
+  Saving an enabled `executionSandbox` or `enableExec=true` also fails. Starting
+  the server while the stored server settings request execution fails and asks
+  the operator either to rebuild with `-tags exec_sandbox` or to disable
+  execution explicitly. Existing hook commands stay removable so an inherited
+  configuration can be cleaned up.
+- **User interface.** The command runner UI remains hidden because the server
+  settings exposed to the frontend never advertise execution in this build.
+
+These refusals exist so a configuration mistake cannot turn into an unexpected
+host process. They do not replace the operational contract for a tagged build.
+
+## Exec sandbox build
+
+To include execution, build the binary explicitly:
+
+```sh
+go build -tags exec_sandbox ./...
+```
+
+A custom Docker image must add the same `-tags exec_sandbox` argument to its
+`go build` step. Do not modify the standard image or Compose profile in place.
+Treat such an image as privileged infrastructure and assess it separately.
+
+All execution paths in the tagged build — interactive commands, event hooks, and
+authentication hooks — call the same `runner.NewCommand` boundary. It refuses
+every command unless a valid `executionSandbox` setting is enabled. There is no
+raw `os/exec` fallback.
+
 The external launcher configured through `executionSandbox.command` must:
 
 1. be an absolute executable path and end in `--`; File Browser appends the
@@ -41,12 +80,24 @@ The launcher has to work with the actual container security profile. Namespace
 launchers often need kernel/Docker permissions that conflict with
 `no-new-privileges`, dropped capabilities, or Docker's seccomp policy. Do not
 weaken those controls merely to make a launcher start. If the launcher cannot be
-proven to isolate the command in the target environment, keep execution disabled.
+proven to isolate the command in the target environment, keep execution
+disabled.
 
 The server-side boundary also sets a default 30-second deadline and 1 MiB output
 limit. Those are defense in depth, **not** a substitute for OS-level isolation.
 
-## Hooks and command UI
+The launcher is the only component that can enforce scope isolation and prevent
+an allowed program from starting another program. File Browser cannot guarantee
+either property from inside the application process. An operator who enables the
+tagged build accepts responsibility for both:
+
+- running the target with no access outside the intended user scope, including
+  the File Browser database, other users' files, and the host; and
+- preventing allowed programs from spawning further programs, for example with a
+  process limit, a seccomp profile, or a launcher policy that rejects known
+  escape-capable programs.
+
+## Hooks and command UI in the tagged build
 
 With a separately reviewed sandbox deployment, File Browser supports event hooks
 for copy, rename, upload, delete, and save. The interactive command UI remains
@@ -88,13 +139,23 @@ that launcher and hook implementation as authentication infrastructure: prevent
 logging, network exfiltration, shell parsing of untrusted inputs, and inherited
 secrets. Prefer a supported external identity provider over auth hooks.
 
-## Verification gate for a custom execution image
+## Verification gate
 
-Before enabling execution for users, verify in an isolated test deployment:
+The standard build must prove that execution is absent, and the tagged build must
+still compile and pass its execution tests:
 
 ```sh
-go test ./runner ./auth ./http
-# Then run a deliberately harmless command through the real launcher and prove:
+go test ./...
+go vet ./...
+go build -tags exec_sandbox ./...
+go test -tags exec_sandbox ./runner/... ./auth/... ./http/... ./settings/...
+```
+
+Before enabling execution for users, also verify in an isolated test deployment
+with the tagged build:
+
+```sh
+# Run a deliberately harmless command through the real launcher and prove:
 # - no network route exists;
 # - the process has the intended UID/GID;
 # - forbidden files/devices are unavailable;

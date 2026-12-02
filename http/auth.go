@@ -18,6 +18,7 @@ import (
 	"github.com/filebrowser/filebrowser/v2/audit"
 	"github.com/filebrowser/filebrowser/v2/auth"
 	fberrors "github.com/filebrowser/filebrowser/v2/errors"
+	"github.com/filebrowser/filebrowser/v2/execgate"
 	"github.com/filebrowser/filebrowser/v2/sessions"
 	"github.com/filebrowser/filebrowser/v2/users"
 )
@@ -163,6 +164,9 @@ func loginHandler(tokenExpireTime time.Duration) handleFunc {
 		case errors.Is(err, os.ErrPermission):
 			d.recordEntry(r, audit.Entry{Action: audit.ActionLogin}, nil)
 			return http.StatusForbidden, nil
+		case errors.Is(err, execgate.ErrUnavailable):
+			d.recordEntry(r, audit.Entry{Action: audit.ActionLogin}, nil)
+			return http.StatusForbidden, err
 		case err != nil:
 			d.recordEntry(r, audit.Entry{Action: audit.ActionLogin}, nil)
 			return http.StatusInternalServerError, err

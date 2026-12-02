@@ -12,6 +12,7 @@ import (
 	"github.com/tomasen/realip"
 
 	"github.com/filebrowser/filebrowser/v2/audit"
+	"github.com/filebrowser/filebrowser/v2/execgate"
 	"github.com/filebrowser/filebrowser/v2/files"
 	"github.com/filebrowser/filebrowser/v2/rules"
 	"github.com/filebrowser/filebrowser/v2/runner"
@@ -211,7 +212,7 @@ func handle(fn handleFunc, prefix string, store *storage.Storage, server *settin
 		}
 
 		status, err := fn(w, r, &data{
-			Runner:        &runner.Runner{Enabled: server.EnableExec, Settings: settings},
+			Runner:        &runner.Runner{Enabled: server.EnableExec && execgate.Available, Settings: settings},
 			store:         store,
 			settings:      settings,
 			server:        server,

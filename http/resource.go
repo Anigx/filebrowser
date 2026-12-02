@@ -16,6 +16,7 @@ import (
 
 	"github.com/filebrowser/filebrowser/v2/audit"
 	fberrors "github.com/filebrowser/filebrowser/v2/errors"
+	"github.com/filebrowser/filebrowser/v2/execgate"
 	"github.com/filebrowser/filebrowser/v2/files"
 	"github.com/filebrowser/filebrowser/v2/fileutils"
 	"github.com/shirou/gopsutil/v4/disk"
@@ -479,7 +480,7 @@ func patchAction(ctx context.Context, action, src, dst string, d *data, fileCach
 		}
 
 		// A before-copy hook may change the tree after the initial check.
-		if d.server.EnableExec {
+		if d.server.EnableExec && execgate.Available {
 			if err := checkCopyDescendants(d, src, dst); err != nil {
 				return err
 			}

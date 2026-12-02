@@ -31,6 +31,8 @@ severity and wording are owned by the upstream GitHub advisory records.
 | [GHSA-39cx-23x9-5c8p](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-39cx-23x9-5c8p) | Requires server-side execution to be enabled and the user to have execute permission before WebSocket upgrade; bounds command input. | `TestCommandEndpointRejectsBeforeWebSocketUpgrade` in `http/security_regression_test.go` checks rejection with both execution gates disabled. The input bound is not covered by this test. |
 | [GHSA-jvpw-637p-h3pw](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-jvpw-637p-h3pw) | Event hook values are supplied exclusively through the environment. The runner rejects the legacy shell wrapper and variable interpolation into configured arguments. | `TestEventHookPassesLiteralValuesThroughEnvironment` and `TestEventHookRejectsLegacyInterpolation` in `runner/runner_test.go` |
 | [GHSA-8c9q-7855-wfxq](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-8c9q-7855-wfxq) | The command endpoint rejects legacy shell mode and checks the exact target executable against the user's allowlist before launching it with separate arguments. | `TestCommandEndpointRejectsLegacyShellMode` in `http/commands_test.go` |
+| [GHSA-hc8f-m8g5-8362](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-hc8f-m8g5-8362) | Command execution is not compiled into the standard build. The command endpoint, event hooks, authentication hooks, and execution settings are rejected at the build boundary instead of attempting to run without isolation. The `exec_sandbox` build retains the external-launcher contract and makes the operator responsible for confining the target to the intended scope, including the database and other users' files. | `TestStandardBuildRejectsCommandEndpointBeforeUpgrade`, `TestStandardBuildRejectsConfiguredEventHooks`, `TestStandardBuildRejectsAuthHookCommand`, and `TestStandardBuildRejectsExecutionSettings` in the standard build; `TestNewCommandSandboxWrapsTargetWithoutRawFallback` and `TestNewCommandSandboxFailsClosedWithoutLauncher` in the `exec_sandbox` build |
+| [GHSA-3q2w-42mv-cph4](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-3q2w-42mv-cph4) | An allowed program can still spawn other programs; File Browser cannot enforce a process boundary from inside the application. The standard build removes execution entirely. The `exec_sandbox` build requires the external launcher to enforce process limits and deny escape-capable programs, so the executable allowlist is not treated as a security boundary. | The standard-build rejection tests above; the tagged build's launcher verification gate in [`command-execution.md`](command-execution.md#verification-gate) |
 | [GHSA-448h-jr2h-3vhp](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-448h-jr2h-3vhp) | Limits subtitle/text conversion reads and checks for regular files before and after opening a source. | `TestSubtitleFileHandlerRejectsOversizedSource` and `TestSubtitleFileHandlerRejectsObjectReplacedAfterStat` in `http/security_regression_test.go` check the subtitle size limit and rejection of a source replaced by a directory before the handler opens it. |
 | [GHSA-8q5j-8wcr-8v2v](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-8q5j-8wcr-8v2v) | Public and authenticated direct downloads reject non-regular files and symlinks to them before opening; archives omit these entries. | `TestRawArchiveSkipsFIFO` and `TestDirectDownloadRejectsFIFO` in `http/raw_fifo_unix_test.go` use real FIFOs and verify both direct paths, symlink handling, and regular-file downloads. |
 | [GHSA-7xqm-7738-642x](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-7xqm-7738-642x) | JSON and `X-Encoding` text reads share a 10 MiB limit on actual bytes read, plus one byte to detect overflow. If a file grows past the limit after the metadata check, the request returns HTTP 413 without serving the text. | `TestResourceTextRejectsFileThatGrowsAfterStat` in `http/resource_read_limit_test.go` checks both response paths and counts bytes read. |
@@ -44,22 +46,28 @@ severity and wording are owned by the upstream GitHub advisory records.
 
 ## Command and hook execution
 
-The supplied runtime image intentionally does **not** include a sandbox launcher.
-Therefore command execution, event hooks, and authentication hooks are unusable
-there even if they are configured: `runner.NewCommand` fails closed. This is a
-security property, not a missing environment variable.
+Command execution, event hooks, and authentication hooks are a compile-time
+feature. The standard build (no build tags) does not contain the command runner
+at all: `/api/command` rejects the request with HTTP 403, persisted hook
+configuration makes the affected operation fail with a build-level error, hook
+login is denied, and attempts to save execution settings are rejected. The
+supplied runtime image is a standard build, so this is a structural property,
+not a missing environment variable or an absent launcher.
 
-Do not enable execution merely by adding a command to settings. An operator who
-has a real need for it must build and independently assess a dedicated image
-that includes an isolation launcher and configure `executionSandbox` as a
-persisted application setting. The launcher must be an absolute command ending
-in `--`; File Browser appends the requested command only after that delimiter.
-The launcher must enforce all of the following itself: unprivileged identity,
-no network by default, minimal read-only mounts, an explicit writable work area,
-process and time limits, and no capability escalation. The hardened Compose
-profile also needs to be reviewed with that launcher: many namespace-based
-launchers are incompatible with `no-new-privileges`, dropped capabilities, or a
-restrictive Docker seccomp profile.
+An operator who has a real need for execution must build and independently
+assess a dedicated image with `-tags exec_sandbox` and configure
+`executionSandbox` as a persisted application setting. The launcher must be an
+absolute command ending in `--`; File Browser appends the requested command only
+after that delimiter. The launcher must enforce all of the following itself:
+unprivileged identity, no network by default, minimal read-only mounts, an
+explicit writable work area, process and time limits, and no capability
+escalation. It is also the only component that can keep a command inside the
+intended user scope and stop an allowed program from spawning another program.
+The application cannot provide either guarantee while it delegates isolation to
+an external launcher. The hardened Compose profile also needs to be reviewed with
+that launcher: many namespace-based launchers are incompatible with
+`no-new-privileges`, dropped capabilities, or a restrictive Docker seccomp
+profile.
 
 There is deliberately no `EXECUTION_SANDBOX_*` Compose environment variable:
 settings are persisted application state, and an environment variable that
@@ -152,6 +160,9 @@ misleading.
 go build ./...
 go vet ./...
 go test ./...
+go build -tags exec_sandbox ./...
+go vet -tags exec_sandbox ./...
+go test -tags exec_sandbox ./...
 docker compose --env-file .env.example config --quiet
 ```
 

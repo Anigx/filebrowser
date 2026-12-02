@@ -4,6 +4,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/filebrowser/filebrowser/v2/execgate"
 )
 
 func init() {
@@ -16,6 +18,9 @@ var cmdsAddCmd = &cobra.Command{
 	Long:  `Add a command to run on a specific event.`,
 	Args:  cobra.MinimumNArgs(2),
 	RunE: withStore(func(_ *cobra.Command, args []string, st *store) error {
+		if !execgate.Available {
+			return execgate.ErrUnavailable
+		}
 		s, err := st.Settings.Get()
 		if err != nil {
 			return err

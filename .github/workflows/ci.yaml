@@ -72,6 +72,18 @@ jobs:
       - run: go test --race ./...
       - run: go vet ./...
 
+  exec-sandbox:
+    name: Exec Sandbox Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.26.x"
+      - run: go build -tags exec_sandbox ./...
+      - run: go test --race -tags exec_sandbox ./...
+      - run: go vet -tags exec_sandbox ./...
+
   build:
     name: Build
     runs-on: ubuntu-latest
@@ -173,7 +185,7 @@ jobs:
 
   release:
     name: Release
-    needs: [lint-frontend, test-frontend, lint-backend, test, build, acceptance]
+    needs: [lint-frontend, test-frontend, lint-backend, test, exec-sandbox, build, acceptance]
     if: github.repository == 'Anigx/filebrowser' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
