@@ -357,7 +357,12 @@ func resourcePatchHandler(fileCache FileCache) handleFunc {
 			}
 		}
 
-		if err = checkDescendants(d, src, dst); err != nil {
+		if action == "copy" {
+			err = checkCopyDescendants(d, src, dst)
+		} else {
+			err = checkDescendants(d, src, dst)
+		}
+		if err != nil {
 			return errToStatus(err), err
 		}
 
@@ -371,15 +376,39 @@ func resourcePatchHandler(fileCache FileCache) handleFunc {
 
 // checkDescendants reports an error if the rules deny any path inside the src
 // tree or, when dst is not empty, the location that tree would land on. The
-// handlers only authorize the root of the operation, but copy, rename and
-// delete then recurse through the whole subtree, so a rule denying a descendant
-// of an allowed directory would be bypassed by operating on the parent instead.
+// handlers only authorize the root of the operation, but recursive operations
+// also need to respect rules for the children of allowed directories.
 func checkDescendants(d *data, src, dst string) error {
+	return checkTreeRules(d, d.user.Fs, src, dst)
+}
+
+// Copy follows the root with Stat. Below it, CopyDir classifies directory
+// entries without following links. Use the same distinction when walking rules.
+type copyWalkFs struct {
+	afero.Fs
+	root string
+}
+
+func (f copyWalkFs) LstatIfPossible(name string) (os.FileInfo, bool, error) {
+	if name != f.root {
+		if lstater, ok := f.Fs.(afero.Lstater); ok {
+			return lstater.LstatIfPossible(name)
+		}
+	}
+	info, err := f.Stat(name)
+	return info, false, err
+}
+
+func checkCopyDescendants(d *data, src, dst string) error {
+	return checkTreeRules(d, copyWalkFs{Fs: d.user.Fs, root: src}, src, dst)
+}
+
+func checkTreeRules(d *data, fs afero.Fs, src, dst string) error {
 	if len(d.settings.Rules) == 0 && len(d.user.Rules) == 0 {
 		return nil
 	}
 
-	return afero.Walk(d.user.Fs, src, func(fPath string, _ os.FileInfo, err error) error {
+	return afero.Walk(fs, src, func(fPath string, _ os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
@@ -488,7 +517,13 @@ func patchAction(ctx context.Context, action, src, dst string, d *data, fileCach
 			return fberrors.ErrPermissionDenied
 		}
 
-		return fileutils.Copy(d.user.Fs, slashClean(src), slashClean(dst), d.settings.FileMode, d.settings.DirMode)
+		// A before-copy hook may change the tree after the initial check.
+		if d.server.EnableExec {
+			if err := checkCopyDescendants(d, src, dst); err != nil {
+				return err
+			}
+		}
+		return fileutils.Copy(d.user.Fs, src, dst, d.settings.FileMode, d.settings.DirMode)
 	case "rename":
 		if !d.user.Perm.Rename {
 			return fberrors.ErrPermissionDenied
@@ -512,7 +547,9 @@ func patchAction(ctx context.Context, action, src, dst string, d *data, fileCach
 		}
 
 		return mutateRevokingShares(d, file.Path, func() error {
-			return fileutils.MoveFile(d.user.Fs, file.Path, slashClean(dst), d.settings.FileMode, d.settings.DirMode)
+			return fileutils.MoveFile(d.user.Fs, file.Path, dst, d.settings.FileMode, d.settings.DirMode, func() error {
+				return checkCopyDescendants(d, file.Path, dst)
+			})
 		})
 	default:
 		return fmt.Errorf("unsupported action %s: %w", action, fberrors.ErrInvalidRequestParams)
