@@ -27,6 +27,7 @@ filebrowser config set --recaptcha.host https://recaptcha.net
 Where `https://recaptcha.net` is any provider you want.
 
 <a id="passwordless-security-keys-webauthn"></a>
+<a id="security-key-first-login-with-password-fallback"></a>
 
 ### Signing in with security keys (WebAuthn)
 
@@ -55,20 +56,21 @@ turn WebAuthn off, remove the startup setting and clear the stored origin
 with `filebrowser config set --webauthn.origin=` while stopped.
 
 Under **Settings → Profile → Security keys**, confirm your current password
-and register a key. With the first key, `requireSecurityKey` is enabled
-automatically; existing sessions become invalid. After the upgrade, the key
-requirement applies to new sign-ins even for already registered accounts.
-The existing password remains stored but is rejected at sign-in. Sign in with
-your key and register a replacement key if possible.
+and register a key. New keys are created as discoverable credentials
+(`residentKey: required`) with an account-bound user handle. The browser or
+authenticator must be able to store a discoverable credential; registration
+fails if it cannot. With the first key, `requireSecurityKey` is enabled
+automatically and existing sessions become invalid. Register a backup key as
+soon as possible.
 
-At sign-in, enter your username. **Sign in with security key** starts WebAuthn
-directly and the browser may ask for confirmation (e.g. a PIN). **Use
-password** opens the password form directly or after a cancelled or failed
-key attempt. The password form remains visible to everyone. If
-`requireSecurityKey` is active, password sign-in responds as it does for
-wrong credentials, even if the password is correct. Such an account requires
-a WebAuthn-capable browser. If CAPTCHA is enabled, it must be solved before
-every sign-in attempt.
+At sign-in, choose **Sign in with a security key**. You do **not** need to
+enter a username: the browser offers the discoverable passkey for this site and
+may ask for confirmation (for example, a PIN). **Use password** opens the
+unchanged password form directly or after a cancelled or failed key attempt.
+If `requireSecurityKey` is active, password sign-in responds as it does for
+wrong credentials, even if the password is correct. Such an account requires a
+WebAuthn-capable browser. If CAPTCHA is enabled, it must be solved before every
+sign-in attempt.
 
 **Allow password sign-in** re-enables password sign-in after a fresh key
 confirmation. **Require security key** disables it again. Both actions keep
@@ -83,33 +85,56 @@ send `PUT /api/users/{id}` with `what: "user"`,
 `which: ["requireSecurityKey"]`, the ID and the desired Boolean value in
 `data`, plus a fresh `proof` for `update-key-requirement` and the target ID.
 
-**Recovery:** In the user editor, an administrator can use one of their own
-registered keys to enable password sign-in for the affected account without
-deleting its keys. If no usable password exists, they can first set a new one
-there. If keys are lost or stolen, an administrator can also choose **Reset
-security keys**. The reset confirms the administrator's sign-in method,
-removes all keys of the target account and allows its password sign-in again.
-Both approval paths create a `user-update` audit entry. Communicate a
-replacement password over a secure channel.
+### Upgrading from older releases
 
-Without access to an administrator account, stop File Browser and run:
+Key sign-in is now usernameless and uses only discoverable credentials.
+Credentials registered by older releases are **not discoverable**, so they no
+longer work with **Sign in with a security key**. The old key cannot be used to
+recover the account. After signing in with a password, register a new key; the
+new registration replaces the old key for usernameless sign-in. Keep a backup
+key so that losing one authenticator does not lock you out.
 
-```sh
-filebrowser --database /path/to/filebrowser.db users recover-password USERNAME
-```
+### Recovery for key-only accounts
 
-The command prompts for the password without echo, replaces it and revokes
-keys and sessions. There are no recovery codes or password resets by email.
-Only a [database backup](deployment.md#consistent-backup) can restore
-registered keys. Do not use an older program version with this database,
-because it does not enforce the key requirement.
+An account that can only sign in with an old, non-discoverable key is locked
+out after this upgrade. Use the offline CLI path while the server is stopped:
+
+1. Stop File Browser so that no process has the database open.
+2. Run the recovery command with the same database file and the username or
+   numeric ID of the locked account:
+
+   ```sh
+   filebrowser --database /path/to/filebrowser.db users recover-password USERNAME
+   ```
+
+3. Enter and confirm a new password. The command reads it without echo,
+   removes **all** security keys and revokes the account's sessions.
+4. Start File Browser and sign in with the username and the new password.
+5. Open **Settings → Profile → Security keys** and register a new security
+   key. It is created as a discoverable credential and works with
+   **Sign in with a security key** without a username.
+6. Register a backup key and store it separately.
+
+The old keys are deleted by this path and cannot be restored from the account.
+Only a [database backup](deployment.md#consistent-backup) taken before the
+recovery can restore the registered public credentials. The command does not
+create recovery codes or send email.
+
+An administrator who can already sign in with a working key can instead open
+the user editor and use **Reset security keys**. The reset confirms the
+administrator's sign-in method, removes all keys of the target account, and
+allows password sign-in again. If the account has no usable password, set a new
+one there first. Both approval paths create a `user-update` audit entry.
+Communicate a replacement password over a secure channel.
 
 **Residual risks:** After approval, a known password is enough for file
 access. Sensitive account and settings changes still require a fresh key
 confirmation while keys remain registered. A compromised administrator
-account can abuse the recovery path. When a WebAuthn sign-in starts,
-non-discoverable keys can still reveal via `allowCredentials` whether keys
-are registered for a username.
+account can abuse the recovery path. The WebAuthn login start endpoint no
+longer looks up accounts or returns `allowCredentials`, so it does not reveal
+whether a username has registered keys. The remaining boundary is the upgrade
+itself: old non-discoverable credentials cannot be used for key sign-in and
+must be replaced as described above.
 
 ## Proxy Header
 

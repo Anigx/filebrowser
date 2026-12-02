@@ -115,11 +115,20 @@ misleading.
   The response describes the instance regardless of the username. The
   endpoint does not access account data, verify CAPTCHA, or create a
   challenge. The login page no longer calls it.
-- The actual WebAuthn start (`POST /api/webauthn/login/start`) remains a
-  residual risk: for existing non-discoverable credentials, the browser
-  needs a list of allowed credential IDs (`allowCredentials`). Within the
-  rate limits and after the optional CAPTCHA verification, callers can
-  therefore still tell whether an account has enrolled keys.
+- `POST /api/webauthn/login/start` no longer performs an account lookup. For a
+  valid request within the rate limits and after the optional CAPTCHA check it
+  returns `200` with a discoverable-login challenge and no `allowCredentials`,
+  regardless of whether the username is unknown, has no keys, has keys, or is
+  omitted. The response carries no account, epoch, or key information. The
+  former enrollment oracle through this endpoint is therefore closed.
+- The new boundary is the credential type: key sign-in requires a discoverable
+  (resident) credential registered with this release. Credentials registered by
+  older releases are not discoverable and cannot be used with
+  `POST /api/webauthn/login/start`. Key-only accounts that relied on such a
+  credential must be recovered offline with
+  `users recover-password` (or by an administrator reset), then sign in with a
+  password and register a new key. See
+  [Recovery for key-only accounts](authentication.md#recovery-for-key-only-accounts).
 - Password login allows 10 attempts per minute per direct peer IP and 20 per
   minute per normalized username, regardless of WebAuthn or CAPTCHA. A successful
   password login clears the username budget; it still uses one peer attempt.
@@ -135,12 +144,14 @@ misleading.
   10 requests per minute per direct peer IP and 20 per tracked normalized
   username. When its username table is full, untracked names are limited only
   by the peer budget. Its peer table uses the same smaller shared budgets when
-  full. Login ceremonies retain their separate IP budget and allow at most
-  8 outstanding challenges per account, 2 from the same peer. A retry from
-  that peer replaces its oldest challenge. The server sees the direct peer
-  IP, so browsers sharing a NAT or reverse proxy can evict each other's
-  in-progress ceremonies. Multiple peers, including one client using
-  multiple IPv6 addresses, can still saturate an account's challenge slots.
+  full. Login ceremonies retain their separate IP budget. Because a
+  usernameless start has no account yet, outstanding login challenges are
+  limited per peer (2) and by the global challenge cap instead of an
+  account-scoped slot. A retry from that peer replaces its oldest challenge.
+  The server sees the direct peer IP, so browsers sharing a NAT or reverse
+  proxy can evict each other's in-progress ceremonies. Multiple peers,
+  including one client using multiple IPv6 addresses, can still fill the
+  global challenge cap.
 - A leaked fallback password can sign in to a key-enrolled account if
   password sign-in has been explicitly enabled for that account. Bcrypt,
   rate limits and optional CAPTCHA protect password sign-in; mutations by an

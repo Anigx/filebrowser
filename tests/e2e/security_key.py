@@ -5,6 +5,7 @@ from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
+import pty
 import secrets
 import shutil
 import socket
@@ -21,7 +22,7 @@ from playwright.sync_api import expect, sync_playwright
 AUTHENTICATOR = {
     "protocol": "ctap2",
     "transport": "usb",
-    "hasResidentKey": False,
+    "hasResidentKey": True,
     "hasUserVerification": True,
     "isUserVerified": True,
     "automaticPresenceSimulation": True,
@@ -333,6 +334,34 @@ def run():
             if result.returncode:
                 raise RuntimeError(f"Fixture command failed: {args[:2]}")
 
+        def recover_password(name, password):
+            # users recover-password reads the new password from a terminal.
+            master, slave = pty.openpty()
+            proc = subprocess.Popen(
+                [*opt, "users", "recover-password", name], cwd=tmp,
+                stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+            os.close(slave)
+            output = b""
+
+            def read_until(marker):
+                nonlocal output
+                while marker not in output:
+                    chunk = os.read(master, 1024)
+                    if not chunk:
+                        raise RuntimeError(f"Recovery command ended before {marker!r}")
+                    output += chunk
+
+            try:
+                read_until(b"New password:")
+                os.write(master, password.encode() + b"\n")
+                read_until(b"Confirm new password:")
+                os.write(master, password.encode() + b"\n")
+                proc.wait(timeout=10)
+            finally:
+                os.close(master)
+            if proc.returncode:
+                raise RuntimeError("Recovery command failed")
+
         cli("config", "init")
         cli("users", "add", "--perm.admin", "--", "fixture-admin", admin_password)
         cli("users", "add", "--", "fixture-user", user_password)
@@ -388,32 +417,29 @@ def run():
                         add_key(legacy, base, "Legacy key", user_password)
                         stop(process)
                         process = start()
+
+                        # The old key is not discoverable and no longer works.
                         begin_login(legacy, base, "fixture-legacy")
                         choose_password_login(legacy)
                         submit_password(legacy, user_password)
                         expect(legacy.get_by_role("alert")).to_contain_text("Wrong credentials")
-                        occupy_login_slots(port, prefix, "fixture-legacy")
-                        login(legacy, "fixture-legacy")
+
+                        # Rescue the key-only account offline, then enroll a
+                        # discoverable replacement key and use it.
+                        stop(process)
+                        recover_password("fixture-legacy", new_password)
+                        process = start()
+                        begin_login(legacy, base, "fixture-legacy")
+                        choose_password_login(legacy)
+                        submit_password(legacy, new_password)
+                        legacy.wait_for_url("**/files/**")
                         legacy.goto(base + "/settings/profile")
-                        expect(legacy.get_by_text("No fallback password is set for this account.")).to_be_visible()
-                        form = legacy.locator("form").filter(has=legacy.get_by_role("heading", name="Fallback password"))
-                        form.get_by_label("Your new password", exact=True).fill(new_password)
-                        form.get_by_label("Confirm your new password", exact=True).fill(new_password)
-                        form.get_by_role("button", name="Set fallback password").click()
-                        legacy.wait_for_url("**/login")
-                        assert legacy.request.post(base + "/api/login", data={
-                            "username": "fixture-legacy", "password": user_password
-                        }).status == 403
-                        assert legacy.request.post(base + "/api/login", data={
-                            "username": "fixture-legacy", "password": new_password
-                        }).status == 403
-                        login(legacy, "fixture-legacy")
-                        legacy.goto(base + "/settings/profile")
-                        legacy.get_by_role("button", name="Allow password sign-in").click()
-                        legacy.wait_for_url("**/login")
-                        assert legacy.request.post(base + "/api/login", data={
-                            "username": "fixture-legacy", "password": new_password
-                        }).ok
+                        expect(legacy.get_by_text("No security keys are registered.", exact=False)).to_be_visible()
+                        add_key(legacy, base, "Replacement key", new_password)
+                        legacy.evaluate("localStorage.removeItem('jwt')")
+                        begin_login(legacy, base, "fixture-legacy")
+                        choose_key_login(legacy)
+                        legacy.wait_for_url("**/files/**")
                         legacy.close()
 
                     user = browser.new_page(locale="en-US")

@@ -1,6 +1,9 @@
 package users
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"time"
 
@@ -9,6 +12,36 @@ import (
 
 const MaxSecurityKeys = 5
 const MaxSecurityKeyUsernameBytes = 256
+
+const securityHandleSize = 32
+const securityHandleDomain = "filebrowser:webauthn:handle:"
+
+// NewSecurityHandle returns the stable WebAuthn user handle for an account.
+// The handle is derived from the account ID, so a discoverable assertion can
+// resolve its account without a username or a second index.
+func NewSecurityHandle(id uint) []byte {
+	handle := make([]byte, securityHandleSize)
+	binary.BigEndian.PutUint64(handle, uint64(id))
+	sum := sha256.Sum256(append([]byte(securityHandleDomain), handle[:8]...))
+	copy(handle[8:], sum[:securityHandleSize-8])
+	return handle
+}
+
+// SecurityHandleID returns the account ID encoded in a WebAuthn user handle.
+// It rejects random legacy handles, which cannot be used for usernameless login.
+func SecurityHandleID(handle []byte) (uint, bool) {
+	if len(handle) != securityHandleSize {
+		return 0, false
+	}
+	id := binary.BigEndian.Uint64(handle[:8])
+	if id == 0 || id > uint64(^uint(0)) {
+		return 0, false
+	}
+	if !bytes.Equal(handle, NewSecurityHandle(uint(id))) {
+		return 0, false
+	}
+	return uint(id), true
+}
 
 var (
 	ErrStaleSecurityState = errors.New("account changed; try again")
