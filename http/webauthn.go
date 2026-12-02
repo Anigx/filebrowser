@@ -193,8 +193,8 @@ func (a *securityKeyAuth) assertionDiscoverable(d *data, c keyChallenge, raw []b
 	if err != nil || !a.matchesOrigin(parsed.Response.CollectedClientData.Origin) {
 		return nil, false
 	}
-	actorID, ok := users.SecurityHandleID(parsed.Response.UserHandle)
-	if !ok {
+	actorID, ok, err := d.store.SecurityKeys.FindByHandle(parsed.Response.UserHandle)
+	if err != nil || !ok {
 		return nil, false
 	}
 	user, err := d.store.Users.Get(d.server.Root, d.server.FollowExternalSymlinks, actorID)
@@ -372,10 +372,15 @@ func (a *securityKeyAuth) registerStart(w http.ResponseWriter, r *http.Request, 
 	if len(state.Keys) >= users.MaxSecurityKeys {
 		return http.StatusBadRequest, nil
 	}
-	// Always use the account-bound handle. A random handle from an older
-	// release could not be resolved during a discoverable login, and no
-	// discoverable credential exists before this release.
-	state.Handle = users.NewSecurityHandle(d.user.ID)
+	// Keep the account's existing handle so earlier registrations stay
+	// resolvable. Only the first enrollment creates a new random handle.
+	if !users.ValidSecurityHandle(state.Handle) {
+		handle, err := users.NewSecurityHandle()
+		if err != nil {
+			return http.StatusInternalServerError, err
+		}
+		state.Handle = handle
+	}
 	excluded := make([]protocol.CredentialDescriptor, 0, len(state.Keys))
 	for _, key := range state.Keys {
 		excluded = append(excluded, key.Credential.Descriptor())

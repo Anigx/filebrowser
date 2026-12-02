@@ -77,6 +77,41 @@ func (s userSecurityBackend) Any() (ok bool, err error) {
 	return ok, err
 }
 
+// FindByHandle resolves a random WebAuthn user handle to its account. The whole
+// bucket is scanned without an early exit so an unknown handle costs the same as
+// a known one and the account's position in the bucket does not leak through
+// timing. A missing or legacy handle never matches.
+func (s userSecurityBackend) FindByHandle(handle []byte) (userID uint, ok bool, err error) {
+	if !users.ValidSecurityHandle(handle) {
+		return 0, false, nil
+	}
+	err = s.db.Bolt.View(func(tx *bolt.Tx) error {
+		bucket := tx.Bucket(userSecurityBucket)
+		if bucket == nil {
+			return nil
+		}
+		cursor := bucket.Cursor()
+		for rawID, raw := cursor.First(); rawID != nil; rawID, raw = cursor.Next() {
+			if len(rawID) != 8 {
+				continue
+			}
+			var state users.SecurityState
+			if err := json.Unmarshal(raw, &state); err != nil {
+				return err
+			}
+			if len(state.Keys) == 0 || !bytes.Equal(state.Handle, handle) {
+				continue
+			}
+			userID, ok = uint(binary.BigEndian.Uint64(rawID)), true
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, false, err
+	}
+	return userID, ok, nil
+}
+
 func (s userSecurityBackend) Change(id uint, epoch uint64, apply func(*users.User, *users.SecurityState) error) error {
 	return s.change(id, epoch, nil, apply)
 }
@@ -139,10 +174,17 @@ func (s userSecurityBackend) change(id uint, epoch uint64, approval *users.Write
 			}
 		}
 		if len(state.Keys) != 0 {
-			// The user handle is an account-bound value, not free-form state.
-			// This also migrates handles written by older releases; credentials
-			// registered before discoverable login are not usable for it anyway.
-			state.Handle = users.NewSecurityHandle(id)
+			// Keep an existing handle so credentials registered earlier stay
+			// resolvable. A state without a handle (for example legacy data)
+			// gets a fresh random one; missing handles are never derived from
+			// the account ID.
+			if !users.ValidSecurityHandle(state.Handle) {
+				handle, err := users.NewSecurityHandle()
+				if err != nil {
+					return err
+				}
+				state.Handle = handle
+			}
 			if len(user.Username) > users.MaxSecurityKeyUsernameBytes {
 				return fberrors.ErrInvalidDataType
 			}

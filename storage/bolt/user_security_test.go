@@ -1,6 +1,8 @@
 package bolt
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -187,4 +189,78 @@ func TestAccountWriteChecksSessionAndTargetAtCommit(t *testing.T) {
 	got, err := st.Users.Get("", false, target.ID)
 	require.NoError(t, err)
 	require.Equal(t, "/new", got.Scope)
+}
+
+func legacySecurityHandle(id uint) []byte {
+	handle := make([]byte, users.SecurityHandleSize)
+	binary.BigEndian.PutUint64(handle, uint64(id))
+	sum := sha256.Sum256(append([]byte("filebrowser:webauthn:handle:"), handle[:8]...))
+	copy(handle[8:], sum[:users.SecurityHandleSize-8])
+	return handle
+}
+
+func TestSecurityHandlesAreRandomAccountScopedAndStable(t *testing.T) {
+	db, err := storm.Open(filepath.Join(t.TempDir(), "db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	st, err := NewStorage(db)
+	require.NoError(t, err)
+
+	alice := &users.User{Username: "alice", Password: "hash"}
+	bob := &users.User{Username: "bob", Password: "hash"}
+	require.NoError(t, st.Users.Save(alice))
+	require.NoError(t, st.Users.Save(bob))
+	aliceHandle, err := users.NewSecurityHandle()
+	require.NoError(t, err)
+	bobHandle, err := users.NewSecurityHandle()
+	require.NoError(t, err)
+	enroll := func(account *users.User, handle []byte) {
+		require.NoError(t, st.SecurityKeys.Change(account.ID, 0, func(_ *users.User, state *users.SecurityState) error {
+			state.Handle = handle
+			state.Keys = []users.SecurityKey{{
+				Credential: webauthn.Credential{ID: []byte(account.Username), PublicKey: []byte("pub")},
+			}}
+			return nil
+		}))
+	}
+	enroll(alice, aliceHandle)
+	enroll(bob, bobHandle)
+
+	for account, handle := range map[*users.User][]byte{alice: aliceHandle, bob: bobHandle} {
+		state, err := st.SecurityKeys.Get(account.ID)
+		require.NoError(t, err)
+		require.Equal(t, handle, state.Handle)
+		require.NotEqual(t, legacySecurityHandle(account.ID), state.Handle,
+			"handle must not be derivable from account %d", account.ID)
+		owner, ok, err := st.SecurityKeys.FindByHandle(state.Handle)
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Equal(t, account.ID, owner)
+	}
+	require.NotEqual(t, aliceHandle, bobHandle)
+
+	// Changing the account must keep its handle; otherwise credentials enrolled
+	// earlier would stop resolving.
+	before, err := st.SecurityKeys.Get(alice.ID)
+	require.NoError(t, err)
+	require.NoError(t, st.SecurityKeys.Change(alice.ID, before.Epoch, func(_ *users.User, state *users.SecurityState) error {
+		state.PasswordFallback = true
+		return nil
+	}))
+	after, err := st.SecurityKeys.Get(alice.ID)
+	require.NoError(t, err)
+	require.Equal(t, aliceHandle, after.Handle)
+	require.NotEqual(t, legacySecurityHandle(alice.ID), after.Handle)
+
+	unknown, err := users.NewSecurityHandle()
+	require.NoError(t, err)
+	_, ok, err := st.SecurityKeys.FindByHandle(unknown)
+	require.NoError(t, err)
+	require.False(t, ok)
+	_, ok, err = st.SecurityKeys.FindByHandle(legacySecurityHandle(alice.ID))
+	require.NoError(t, err)
+	require.False(t, ok)
+	_, ok, err = st.SecurityKeys.FindByHandle(nil)
+	require.NoError(t, err)
+	require.False(t, ok)
 }
