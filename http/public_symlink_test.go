@@ -87,7 +87,7 @@ func TestPublicSymlinkShareKeepsOwnerRules(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	check := withHashFile(func(_ http.ResponseWriter, _ *http.Request, d *data) (int, error) {
+	check := withHashFile(false, func(_ http.ResponseWriter, _ *http.Request, d *data) (int, error) {
 		if got := filepath.Clean(d.raw.(*files.FileInfo).RealPath()); got != target {
 			t.Errorf("rebased root = %q; want %q", got, target)
 		}
