@@ -92,7 +92,7 @@ var rawHandler = withAudit(describeDownload, withUser(func(w http.ResponseWriter
 	}
 
 	if !file.IsDir {
-		return rawFileHandler(w, r, file)
+		return rawFileHandler(w, r, file, "private")
 	}
 
 	return rawDirHandler(w, r, d, file)
@@ -217,7 +217,7 @@ func rawDirHandler(w http.ResponseWriter, r *http.Request, d *data, file *files.
 	return 0, nil
 }
 
-func rawFileHandler(w http.ResponseWriter, r *http.Request, file *files.FileInfo) (int, error) {
+func rawFileHandler(w http.ResponseWriter, r *http.Request, file *files.FileInfo, cacheControl string) (int, error) {
 	fd, err := files.OpenRegularFile(file.Fs, file.Path)
 	if err != nil {
 		return errToStatus(err), err
@@ -227,7 +227,7 @@ func rawFileHandler(w http.ResponseWriter, r *http.Request, file *files.FileInfo
 	setContentDisposition(w, r, file)
 	w.Header().Add("Content-Security-Policy", `script-src 'none';`)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "private")
+	w.Header().Set("Cache-Control", cacheControl)
 	http.ServeContent(w, r, file.Name, file.ModTime, fd)
 	return 0, nil
 }

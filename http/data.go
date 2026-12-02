@@ -1,6 +1,7 @@
 package fbhttp
 
 import (
+	"crypto/sha256"
 	"log"
 	"net/http"
 	gopath "path"
@@ -39,7 +40,11 @@ type data struct {
 	requestPrefix string
 	// shareHash identifies the public share through which the request was
 	// made. Empty for regular authenticated requests.
-	shareHash string
+	shareHash           string
+	shareHasPassword    bool
+	shareDownloads      *shareDownloads
+	shareDownloadTicket string
+	shareDownloadTarget [sha256.Size]byte
 
 	// checkerPrefix is prepended to every path before evaluating rules. It is
 	// set when the user's filesystem has been rebased onto a subdirectory (as
