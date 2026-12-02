@@ -220,17 +220,26 @@ the loaded image ID against the source over a trusted channel.
 
 ---
 
-## Self-Registration (Signup)
+## Selbstregistrierung (Signup)
 
-File Browser allows you to enable user self-registration (signup). This can be enabled via **Settings → Global Settings**, or with `filebrowser config set --signup`. Self-registered users inherit the configured **user defaults**, including the scope.
+Aktiviere unter **Settings → Global Settings** sowohl die Selbstregistrierung
+(`signup`) als auch das automatische Anlegen von Benutzerverzeichnissen
+(`createUserDir`). Per CLI geht das mit
+`filebrowser config set --signup --createUserDir`. Ist `createUserDir` aus,
+blendet die Anmeldeseite die Registrierung aus und die API antwortet mit HTTP
+405, ohne ein Konto anzulegen.
 
-> [!WARNING]
->
-> By default, the user scope is the server's root, so a self-registered user could read,
-> modify, and delete every file File Browser serves. To prevent this, either:
->
-> a. Enable `createUserDir` so each user gets their own directory; or
-> b. If users are meant to share files, set the default scope to something other than the root.
+Der Scope neuer Konten ergibt sich aus `userHomeBasePath` und dem normalisierten
+Benutzernamen, zum Beispiel `/users/alice` bei der Standard-Basis `/users`.
+`defaults.scope` wird bei der Selbstregistrierung ignoriert. Vergeben wird nur
+der eigene Verzeichnis-Scope; darin gelten die voreingestellten Dateirechte.
+Adminrechte, Ausführungsrechte und voreingestellte Befehle werden nicht vergeben.
+
+Halte den Basisordner für Benutzerverzeichnisse frei von fremden Daten und
+Symlink-Aliasen und lass `followExternalSymlinks` deaktiviert, damit Dateioperationen
+im zugewiesenen Verzeichnis bleiben. Bereits registrierte Konten behalten ihren
+bisherigen Scope; überprüfe ihn, wenn bisher Selbstregistrierung ohne
+`createUserDir` möglich war.
 
 ## Fail2ban
 

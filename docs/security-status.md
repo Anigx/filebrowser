@@ -33,6 +33,7 @@ severity and wording are owned by the upstream GitHub advisory records.
 | [GHSA-4r8p-gqj2-mwgm](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-4r8p-gqj2-mwgm) | Serializes upload lifecycle mutations, validates object identity, and caps chunk progression at declared length. | `TestTusPatchEnforcesUploadLength`, `TestTusUnknownLengthChunkRollbackAndBoundary`, and `TestTusLifecycleMutationsCannotRebindReplacement` |
 | [GHSA-v7vv-5wj2-gfcj](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-v7vv-5wj2-gfcj) | Persists per-token JTI sessions, validates them on each request, supports single-token logout, atomic renewal rotation, and user session epochs. | `TestJWTSessionLogoutAndRenewalRotation` and `TestSessionsPersistAndRotateAtomically` |
 | [GHSA-xqp3-jq6g-x3qm](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-xqp3-jq6g-x3qm) | Accepts proxy-auth identity headers only from explicitly configured peer IP/CIDR ranges. | `TestProxySessionExpiryAndReauthentication` in `http/auth_test.go` checks login from trusted and untrusted peers with the identity header. |
+| [GHSA-6759-996p-gpj6](https://github.com/filebrowser/filebrowser/security/advisories/GHSA-6759-996p-gpj6) | Selbstregistrierung erfordert `createUserDir` und leitet den Scope unabhängig von `defaults.scope` aus dem Benutzerverzeichnis ab. Admin- und Ausführungsrechte bleiben aus. | `TestSignupScopeContainment` und `TestSignupRejectsCollidingNormalizedScope` in `http/auth_test.go` |
 
 ## Command and hook execution
 
