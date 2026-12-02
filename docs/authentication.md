@@ -54,13 +54,19 @@ passwords before changing the hostname or leaving JSON authentication. To
 turn WebAuthn off, remove the startup setting and clear the stored origin
 with `filebrowser config set --webauthn.origin=` while stopped.
 
-In **Settings → Profile → Security keys**, confirm your current password and
-register a key. The current password stays valid as a fallback, and existing
-sessions are invalidated. On the login page, enter your username and select
-**Continue**. The browser prompts for a registered key and user verification
-(such as a PIN). **Use password** opens the password form. Accounts without
-keys go directly to that form. You can register a spare key from the same
-settings page.
+Bestätige unter **Einstellungen → Profil → Sicherheitsschlüssel** dein aktuelles
+Passwort und registriere einen Schlüssel. Das Passwort bleibt als Fallback
+gültig; bestehende Sitzungen werden ungültig. Dort kannst du auch einen
+Ersatzschlüssel registrieren.
+
+Gib bei der Anmeldung deinen Benutzernamen ein. **Mit Sicherheitsschlüssel
+anmelden** startet WebAuthn direkt und der Browser kann eine Bestätigung
+(z. B. eine PIN) verlangen. **Passwort verwenden** öffnet die Passwortmaske
+direkt oder nach einem abgebrochenen oder fehlgeschlagenen Schlüsselversuch.
+So bleiben bereits registrierte Schlüssel nutzbar und Passwortnutzer können
+den Browserdialog überspringen. Auf Browsern ohne WebAuthn-Unterstützung
+erscheint direkt die Passwortmaske. Ist CAPTCHA aktiviert, muss es vor jedem
+Anmeldeversuch gelöst werden.
 
 An enrolled account accepts either credential for sign-in. Use a strong,
 unique fallback password; choose a long random one if you do not plan to

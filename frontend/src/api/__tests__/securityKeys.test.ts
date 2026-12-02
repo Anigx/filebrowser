@@ -20,20 +20,17 @@ afterEach(() => {
 });
 
 describe("security-key sign-in API", () => {
-  it.each([
-    ["lookup", () => keys.method("alice")],
-    ["start", () => keys.startLogin("alice", "")],
-  ])("aborts a pending %s and ignores a late result", async (_, start) => {
+  it("aborts a pending start and ignores a late result", async () => {
     vi.useFakeTimers();
     const late = Promise.withResolvers<Response>();
     const fetch = vi.fn().mockReturnValue(late.promise);
     vi.stubGlobal("fetch", fetch);
-    const result = start();
+    const result = keys.startLogin("alice", "");
     const rejected = expect(result).rejects.toMatchObject({ status: 0 });
     await vi.advanceTimersByTimeAsync(keys.securityKeyRequestTimeout);
     await rejected;
     expect(fetch.mock.calls[0][1].signal.aborted).toBe(true);
-    late.resolve(Response.json({ method: "securityKey" }));
+    late.resolve(Response.json({ id: "late", publicKey: {} }));
     await rejected;
   });
 
@@ -86,23 +83,6 @@ describe("security-key sign-in API", () => {
       expect(fetch).toHaveBeenCalledTimes(phase === "finish" ? 2 : 1);
     }
   );
-
-  it("looks up the method with only the username and preserves error status", async () => {
-    const fetch = vi
-      .fn()
-      .mockResolvedValueOnce(Response.json({ method: "securityKey" }))
-      .mockResolvedValueOnce(
-        new Response("Too many requests", { status: 429 })
-      );
-    vi.stubGlobal("fetch", fetch);
-    await expect(keys.method("alice")).resolves.toBe("securityKey");
-    expect(fetch).toHaveBeenCalledWith(
-      "/files/api/webauthn/login/method",
-      expect.objectContaining({ method: "POST", body: '{"username":"alice"}' })
-    );
-    await expect(keys.method("alice")).rejects.toMatchObject({ status: 429 });
-    expect(parseToken).not.toHaveBeenCalled();
-  });
 
   it("starts and finishes separately and only parses the token on success", async () => {
     const ceremony = { id: "ceremony", publicKey: { challenge: "AQ" } };

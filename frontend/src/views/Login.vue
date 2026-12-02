@@ -8,9 +8,6 @@
       </p>
       <div v-if="state.error" class="wrong" role="alert">{{ state.error }}</div>
       <div aria-live="polite">
-        <span v-if="state.pending === 'method'">{{
-          t("login.checkingMethod")
-        }}</span>
         <span v-if="state.pending === 'key'">{{
           t("securityKeys.waiting")
         }}</span>
@@ -20,7 +17,6 @@
       </div>
 
       <input
-        v-if="state.stage !== 'key'"
         ref="usernameInput"
         class="input input--block"
         type="text"
@@ -29,21 +25,22 @@
         :aria-label="t('login.username')"
         v-model="state.username"
         :placeholder="t('login.username')"
-        :readonly="state.stage === 'password' && securityKeysEnabled"
+        :readonly="state.stage === 'password' && keyLoginAvailable"
         :disabled="!!state.pending"
         required
       />
-      <div v-if="state.stage === 'key'" class="login-hint">
-        {{
-          t(
-            state.unsupported
-              ? "securityKeys.unsupportedAccount"
-              : "securityKeys.required"
-          )
-        }}
+      <div
+        v-if="
+          securityKeysEnabled &&
+          !keyLoginAvailable &&
+          state.stage === 'password'
+        "
+        class="login-hint"
+      >
+        {{ t("securityKeys.unsupportedLogin") }}
       </div>
       <div
-        v-if="state.stage === 'password' && securityKeysEnabled"
+        v-if="state.stage === 'password' && keyLoginAvailable"
         class="login-hint"
       >
         {{ t("login.passwordStepHint", { username: state.username }) }}
@@ -74,46 +71,25 @@
         required
       />
 
-      <div
-        v-if="recaptcha"
-        v-show="state.stage !== 'key' || (!state.unsupported && !state.pending)"
-        id="recaptcha"
-      ></div>
+      <div v-if="recaptcha" id="recaptcha"></div>
       <input
-        v-if="state.stage !== 'key'"
         class="button button--block"
+        ref="submitButton"
         type="submit"
         :disabled="!!state.pending"
         :value="submitLabel"
       />
       <button
-        v-if="state.stage === 'key' && !state.unsupported"
-        ref="keyButton"
-        class="button button--block"
-        type="button"
-        :disabled="!!state.pending"
-        @click="submitKey"
-      >
-        {{ t(state.error ? "securityKeys.retry" : "securityKeys.confirmKey") }}
-      </button>
-      <button
-        v-if="state.stage === 'key' || state.methodFailed"
-        ref="passwordLink"
+        v-if="state.stage === 'username'"
         class="login-link"
         type="button"
         :disabled="!!state.pending"
-        @click="flow.usePassword"
+        @click="usePassword"
       >
         {{ t("login.usePassword") }}
       </button>
-      <div v-if="state.stage === 'key'" class="login-hint">
-        {{ t("securityKeys.recoveryHelp") }}
-      </div>
       <button
-        v-if="
-          securityKeysEnabled &&
-          (state.stage === 'key' || state.stage === 'password')
-        "
+        v-if="keyLoginAvailable && state.stage === 'password'"
         class="login-link"
         type="button"
         :disabled="!!state.pending"
@@ -124,7 +100,7 @@
       <button
         v-if="
           signup &&
-          (!securityKeysEnabled ||
+          (!keyLoginAvailable ||
             state.stage === 'username' ||
             state.stage === 'signup')
         "
@@ -167,12 +143,12 @@ import { computed, inject, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 
-const flow = createLoginFlow(securityKeysEnabled);
+const keyLoginAvailable = securityKeysEnabled && supportsSecurityKeys();
+const flow = createLoginFlow(keyLoginAvailable);
 const { state } = flow;
 const usernameInput = ref<HTMLInputElement>();
 const passwordInput = ref<HTMLInputElement>();
-const keyButton = ref<HTMLButtonElement>();
-const passwordLink = ref<HTMLButtonElement>();
+const submitButton = ref<HTMLInputElement>();
 
 const route = useRoute();
 const router = useRouter();
@@ -183,16 +159,14 @@ const reason = route.query["logout-reason"] ?? null;
 const submitLabel = computed(() => {
   if (state.stage === "signup") return t("login.signup");
   if (state.stage === "username") {
-    return t(state.methodFailed ? "securityKeys.retry" : "login.continue");
+    return t(state.error ? "securityKeys.retry" : "securityKeys.signIn");
   }
   return t("login.submit");
 });
 
 function focusStage() {
   if (state.pending) return;
-  if (state.stage === "key") {
-    (state.unsupported ? passwordLink.value : keyButton.value)?.focus();
-  } else if (securityKeysEnabled && state.stage === "password") {
+  if (keyLoginAvailable && state.stage === "password") {
     passwordInput.value?.focus();
   } else {
     usernameInput.value?.focus();
@@ -202,7 +176,11 @@ function focusStage() {
 watch(
   () => [state.stage, state.pending],
   ([stage, pending], [previous, wasPending]) => {
-    if (stage !== previous || (!pending && wasPending)) focusStage();
+    if (stage === "username" && !pending && wasPending === "key") {
+      submitButton.value?.focus();
+    } else if (stage !== previous || (!pending && wasPending)) {
+      focusStage();
+    }
   },
   { flush: "post" }
 );
@@ -227,16 +205,23 @@ function redirectAfterLogin() {
   return router.push({ path: (route.query.redirect || "/files/") as string });
 }
 
+function usePassword() {
+  if (usernameInput.value?.reportValidity()) flow.usePassword();
+}
+
 async function submitKey() {
-  if (state.pending || state.stage !== "key" || state.unsupported) return;
   const captcha = captchaToken();
   if (captcha === null || !flow.begin("key")) return;
   resetCaptcha();
   let ceremony;
   try {
     ceremony = await keys.startLogin(state.username, captcha);
-  } catch {
-    state.error = t("securityKeys.startFailed");
+  } catch (err) {
+    state.error = t(
+      err instanceof StatusError && err.status === 429
+        ? "login.tooManyAttempts"
+        : "securityKeys.startFailed"
+    );
     state.pending = null;
     return;
   }
@@ -255,24 +240,10 @@ async function submitKey() {
   }
 }
 
-async function checkMethod() {
-  if (!flow.begin("method")) return;
-  try {
-    flow.selectMethod(
-      await keys.method(state.username),
-      supportsSecurityKeys()
-    );
-  } catch {
-    flow.failMethod(t("login.methodCheckFailed"));
-    return;
-  }
-  if (state.stage === "key" && !state.unsupported) await submitKey();
-}
-
 async function submit() {
-  if (state.pending || state.stage === "key") return;
+  if (state.pending) return;
   if (state.stage === "username") {
-    if (captchaToken() !== null) await checkMethod();
+    await submitKey();
     return;
   }
 
@@ -296,11 +267,7 @@ async function submit() {
     if (err instanceof StatusError && err.status === 409) {
       state.error = t("login.usernameTaken");
     } else if (err instanceof StatusError && err.status === 403) {
-      state.error = t(
-        state.keyAccount
-          ? "securityKeys.passwordUnavailable"
-          : "login.wrongCredentials"
-      );
+      state.error = t("login.wrongCredentials");
     } else if (err instanceof StatusError && err.status === 400) {
       const match = err.message.match(/minimum length is (\d+)/);
       state.error = match

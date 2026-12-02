@@ -1,7 +1,7 @@
 import { reactive } from "vue";
 
-type Stage = "username" | "key" | "password" | "signup";
-type Pending = "method" | "key" | "password";
+type Stage = "username" | "password" | "signup";
+type Pending = "key" | "password";
 
 export function createLoginFlow(twoStep: boolean) {
   const initialStage: Stage = twoStep ? "username" : "password";
@@ -10,9 +10,6 @@ export function createLoginFlow(twoStep: boolean) {
     username: "",
     password: "",
     passwordConfirm: "",
-    keyAccount: false,
-    unsupported: false,
-    methodFailed: false,
     pending: null as Pending | null,
     error: "",
   });
@@ -21,37 +18,18 @@ export function createLoginFlow(twoStep: boolean) {
     state.stage = stage;
     state.password = state.passwordConfirm = state.error = "";
     state.pending = null;
-    state.keyAccount = state.unsupported = state.methodFailed = false;
   }
 
   function begin(pending: Pending) {
     if (state.pending) return false;
     state.pending = pending;
     state.error = "";
-    state.methodFailed = false;
     return true;
   }
 
-  function selectMethod(
-    method: "securityKey" | "password",
-    supported: boolean
-  ) {
-    reset(method === "securityKey" ? "key" : "password");
-    state.keyAccount = method === "securityKey";
-    state.unsupported = state.keyAccount && !supported;
-  }
-
-  function failMethod(error: string) {
-    state.pending = null;
-    state.methodFailed = true;
-    state.error = error;
-  }
-
   function usePassword() {
-    if (!state.pending && (state.stage === "key" || state.methodFailed)) {
-      state.stage = "password";
-      state.error = "";
-      state.methodFailed = false;
+    if (!state.pending && state.stage === "username") {
+      reset("password");
     }
   }
 
@@ -64,8 +42,6 @@ export function createLoginFlow(twoStep: boolean) {
     state,
     reset,
     begin,
-    selectMethod,
-    failMethod,
     usePassword,
     completeSignup,
   };

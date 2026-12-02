@@ -27,10 +27,7 @@ async def main():
         await first.goto(BASE)
         await first.get_by_role("textbox", name="Username").fill("admin")
         await expect(first.get_by_label("Password", exact=True)).to_have_count(0)
-        async with first.expect_response(BASE + "/api/webauthn/login/method") as lookup:
-            await first.get_by_role("button", name="Continue", exact=True).click()
-        method = await lookup.value
-        assert method.ok and await method.json() == {"method": "password"}
+        await first.get_by_role("button", name="Use password", exact=True).click()
         await first.get_by_label("Password", exact=True).fill(password)
         await first.get_by_role("button", name="Login", exact=True).click()
         await first.wait_for_url("**/files/**")

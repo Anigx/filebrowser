@@ -35,9 +35,7 @@ def main():
         page.goto(BASE)
         page.get_by_role("textbox", name="Username").fill("admin")
         expect(page.get_by_label("Password", exact=True)).to_have_count(0)
-        with page.expect_response(BASE + "/api/webauthn/login/method") as lookup:
-            page.get_by_role("button", name="Continue", exact=True).click()
-        assert lookup.value.ok and lookup.value.json() == {"method": "password"}
+        page.get_by_role("button", name="Use password", exact=True).click()
         page.get_by_label("Password", exact=True).fill(password)
         page.get_by_role("button", name="Login", exact=True).click()
         page.wait_for_url("**/files/**")
